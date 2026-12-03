@@ -60,7 +60,6 @@ export function setup(ctx) {
     return "";
   }
 
-  // OOC Helper와 동일한 입력창 탐색 기준
   function getBottomTextarea() {
     const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
@@ -83,8 +82,9 @@ export function setup(ctx) {
 
       const topTexts = Array.from(document.querySelectorAll("header *, nav *, div, span, h1, h2, h3, p")).filter((el) => {
         if (el.children.length > 0) return false;
+        if (el.closest("article, [data-message-id], [class*='message' i]")) return false;
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && r.top >= 4 && r.top <= 68 && r.left >= 36 && r.left <= window.innerWidth * 0.65;
+        return r.width > 0 && r.height > 0 && r.top >= 2 && r.top <= 56 && r.left >= 32 && r.left <= window.innerWidth * 0.65;
       });
 
       for (const el of topTexts) {
@@ -346,7 +346,6 @@ export function setup(ctx) {
       document.documentElement.appendChild(panel);
 
       panel.querySelector("#sgh-panel-clear").addEventListener("click", (e) => {
-        e.preventDefault();
         e.stopPropagation();
         ghostHistory = [];
         saveRoomHistory(activeRoomKey, ghostHistory);
@@ -354,7 +353,6 @@ export function setup(ctx) {
       });
 
       panel.querySelector("#sgh-panel-hide").addEventListener("click", (e) => {
-        e.preventDefault();
         e.stopPropagation();
         lastToggleAt = Date.now();
         isGhostActive = false;
@@ -727,12 +725,15 @@ export function setup(ctx) {
   });
   document.addEventListener("submit", onCaptureSubmit, true);
 
-  // OOC Helper와 동일한 단순·안정 삽입 구조
+  // 화면 최상단 헤더 우측에만 삽입 (메시지 말풍선 내부 액션 바 및 서랍 탭 바 제외)
   function injectIntoTopHeader() {
     const existingBtn = document.getElementById("spindle-ghost-toggle-btn");
     if (existingBtn) {
+      const er = existingBtn.getBoundingClientRect();
       const parentTxt = (existingBtn.parentElement?.innerText || "").trim();
-      if (!/배경화면|정규식|테마|확장/.test(parentTxt)) {
+      const isInsideDrawerTabs = /배경화면|정규식|테마|확장/.test(parentTxt);
+      const isInsideMessage = Boolean(existingBtn.closest("article, [data-message-id], [class*='message' i]"));
+      if (!isInsideDrawerTabs && !isInsideMessage && er.top >= 0 && er.top <= 58) {
         syncGhostUI();
         return;
       }
@@ -747,6 +748,8 @@ export function setup(ctx) {
 
     const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
       if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
+      if (svg.closest("article, [data-message-id], [class*='message' i]")) return false;
+
       const btnParent = svg.closest("button, [role='button'], a");
       if (btnParent && (btnParent.innerText || "").trim().length > 0) return false;
 
@@ -756,8 +759,8 @@ export function setup(ctx) {
         r.width <= 32 &&
         r.height >= 12 &&
         r.height <= 32 &&
-        r.top >= 0 &&
-        r.top <= 110 &&
+        r.top >= 2 &&
+        r.top <= 56 &&
         r.left >= window.innerWidth * 0.45
       );
     });
@@ -768,7 +771,7 @@ export function setup(ctx) {
     const rightmostY = topSvgs[topSvgs.length - 1].getBoundingClientRect().top;
 
     const sameRowSvgs = topSvgs.filter(
-      (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostY) <= 16
+      (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostY) <= 14
     );
     if (sameRowSvgs.length < 2) return;
 
@@ -785,7 +788,7 @@ export function setup(ctx) {
     }
 
     const parent = iconBox.parentElement;
-    if (!parent || parent.getBoundingClientRect().height > 90) return;
+    if (!parent || parent.getBoundingClientRect().height > 72) return;
     if (/배경화면|정규식|테마|확장/.test(parent.innerText || "")) return;
 
     const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
