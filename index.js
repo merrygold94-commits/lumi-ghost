@@ -357,7 +357,7 @@ export function setup(ctx) {
     if (ghostBtn) {
       ghostBtn.style.background = isGhostActive ? "rgba(139, 92, 246, 0.32)" : "transparent";
       ghostBtn.style.border = isGhostActive ? "1px dashed #a78bfa" : "1px solid transparent";
-      ghostBtn.style.color = isGhostActive ? "#ddd6fe" : "currentColor";
+      ghostBtn.style.color = isGhostActive ? "#ddd6fe" : "#9ca3af";
     }
     if (cfgBtn) {
       cfgBtn.style.display = isGhostActive ? "inline-flex" : "none";
@@ -444,7 +444,7 @@ export function setup(ctx) {
     );
   }
 
-  // 우측 상단 3개 아이콘의 가로 flex 헤더 바를 찾아 맨 왼쪽 아이콘 바로 앞에 직접 삽입
+  // 우측 상단 3개 SVG 아이콘 중 맨 왼쪽 아이콘의 바로 앞에 직접 삽입
   function injectIntoTopHeader() {
     attachSendInterceptor();
     if (document.getElementById("spindle-ghost-toggle-btn")) {
@@ -452,77 +452,79 @@ export function setup(ctx) {
       return;
     }
 
-    // 채팅 입력창이 있는 채팅방 화면에서만 실행
     const hasChatInput = Array.from(document.querySelectorAll("textarea")).some((el) => {
       const r = el.getBoundingClientRect();
       return r.width > 120 && r.height > 0 && r.top > window.innerHeight * 0.4;
     });
     if (!hasChatInput) return;
 
-    // 상단(Y: 0~110px) 우측 절반에 있는 모든 작은 아이콘 버튼/클릭 요소 수집
-    const topIcons = Array.from(document.querySelectorAll("button, [role='button']")).filter((el) => {
-      if (el.id === "spindle-ghost-toggle-btn" || el.id === "spindle-ghost-cfg-btn") return false;
-      const r = el.getBoundingClientRect();
+    // 상단(Y: 0~110px) 우측 절반의 SVG 아이콘 수집
+    const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
+      if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
+      const r = svg.getBoundingClientRect();
       return (
-        r.width >= 18 &&
-        r.width <= 56 &&
-        r.height >= 18 &&
-        r.height <= 56 &&
+        r.width >= 12 &&
+        r.width <= 32 &&
+        r.height >= 12 &&
+        r.height <= 32 &&
         r.top >= 0 &&
         r.top <= 110 &&
-        r.left >= window.innerWidth * 0.45 &&
-        el.querySelector("svg")
+        r.left >= window.innerWidth * 0.45
       );
     });
 
-    if (topIcons.length < 2) return;
+    if (topSvgs.length < 2) return;
 
-    // 같은 가로줄(Y좌표 차이 14px 이내)에 모여 있는 아이콘 그룹 찾기
-    topIcons.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    const rightmost = topIcons[topIcons.length - 1];
-    const rightY = rightmost.getBoundingClientRect().top;
+    topSvgs.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    const rightmostY = topSvgs[topSvgs.length - 1].getBoundingClientRect().top;
 
-    const sameRowIcons = topIcons.filter(
-      (el) => Math.abs(el.getBoundingClientRect().top - rightY) <= 14
+    const sameRowSvgs = topSvgs.filter(
+      (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostY) <= 16
     );
-    if (sameRowIcons.length < 2) return;
+    if (sameRowSvgs.length < 2) return;
 
-    // 우측 상단 3개 아이콘 중 맨 왼쪽 아이콘 선택
-    const leftmostIcon = sameRowIcons[0];
+    // 우측 상단 3개 아이콘 중 맨 왼쪽 SVG 선택
+    const firstSvg = sameRowSvgs[0];
 
-    // 맨 왼쪽 아이콘의 부모 중 '높이 80px 이하의 가로 정렬(flex-row) 컨테이너'만 안전하게 탐색
-    let targetChild = leftmostIcon;
-    let headerRow = leftmostIcon.parentElement;
-
-    for (let depth = 0; depth < 3 && headerRow; depth++) {
-      const st = window.getComputedStyle(headerRow);
-      const hr = headerRow.getBoundingClientRect();
-      const isRowFlex =
-        (st.display === "flex" || st.display === "inline-flex") &&
-        st.flexDirection !== "column" &&
-        hr.height > 0 &&
-        hr.height <= 80;
-
-      if (isRowFlex && headerRow.children.length >= 2) {
+    // firstSvg를 감싸는 개별 아이콘 래퍼(크기 56px 이하)까지 올라감
+    let iconBox = firstSvg;
+    while (iconBox.parentElement) {
+      const pr = iconBox.parentElement.getBoundingClientRect();
+      if (pr.width > 0 && pr.width <= 56 && pr.height > 0 && pr.height <= 56) {
+        iconBox = iconBox.parentElement;
+      } else {
         break;
       }
-      targetChild = headerRow;
-      headerRow = headerRow.parentElement;
     }
 
-    if (!headerRow || headerRow.getBoundingClientRect().height > 80) return;
+    const parent = iconBox.parentElement;
+    if (!parent || parent.getBoundingClientRect().height > 90) return;
+
+    const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
 
     const ghostBtn = document.createElement("button");
     ghostBtn.id = "spindle-ghost-toggle-btn";
     ghostBtn.type = "button";
     ghostBtn.title = "고스트 모드 전환";
-    ghostBtn.className = leftmostIcon.className;
-    ghostBtn.style.cssText = leftmostIcon.style.cssText;
-    ghostBtn.style.display = "inline-flex";
-    ghostBtn.style.alignItems = "center";
-    ghostBtn.style.justifyContent = "center";
-    ghostBtn.style.borderRadius = "8px";
-    ghostBtn.style.flexShrink = "0";
+    ghostBtn.setAttribute(
+      "style",
+      [
+        "background: transparent",
+        "border: 1px solid transparent",
+        "border-radius: 8px",
+        `color: ${iconColor}`,
+        "width: 32px",
+        "height: 32px",
+        "padding: 0",
+        "margin-right: 4px",
+        "display: inline-flex",
+        "align-items: center",
+        "justify-content: center",
+        "vertical-align: middle",
+        "cursor: pointer",
+        "flex-shrink: 0"
+      ].join(";")
+    );
     ghostBtn.innerHTML = `
       <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
            fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -535,14 +537,25 @@ export function setup(ctx) {
     cfgBtn.id = "spindle-ghost-cfg-btn";
     cfgBtn.type = "button";
     cfgBtn.title = "고스트 모델 설정";
-    cfgBtn.className = leftmostIcon.className;
-    cfgBtn.style.cssText = leftmostIcon.style.cssText;
-    cfgBtn.style.display = "none";
-    cfgBtn.style.alignItems = "center";
-    cfgBtn.style.justifyContent = "center";
-    cfgBtn.style.borderRadius = "8px";
-    cfgBtn.style.color = "#c4b5fd";
-    cfgBtn.style.flexShrink = "0";
+    cfgBtn.setAttribute(
+      "style",
+      [
+        "background: transparent",
+        "border: none",
+        "border-radius: 8px",
+        "color: #c4b5fd",
+        "width: 28px",
+        "height: 32px",
+        "padding: 0",
+        "margin-right: 4px",
+        "display: none",
+        "align-items: center",
+        "justify-content: center",
+        "vertical-align: middle",
+        "cursor: pointer",
+        "flex-shrink: 0"
+      ].join(";")
+    );
     cfgBtn.innerHTML = `
       <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
            fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -564,8 +577,8 @@ export function setup(ctx) {
       openGhostSettingsModal();
     });
 
-    headerRow.insertBefore(cfgBtn, targetChild);
-    headerRow.insertBefore(ghostBtn, cfgBtn);
+    parent.insertBefore(cfgBtn, iconBox);
+    parent.insertBefore(ghostBtn, cfgBtn);
     syncGhostInputVisuals();
   }
 
