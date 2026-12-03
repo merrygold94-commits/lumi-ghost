@@ -1,4 +1,11 @@
 export function setup(ctx) {
+  // 이전 실행 인스턴스(타이머/리스너/UI)가 남아 있으면 완벽히 제거해 이중 충돌 방지
+  if (typeof window.__spindleGhostCleanup === "function") {
+    try {
+      window.__spindleGhostCleanup();
+    } catch (_) {}
+  }
+
   const GHOST_CFG_KEY = "spindle_ghost_mode_cfg_v1";
   const GHOST_HIST_PREFIX = "spindle_ghost_hist_v1_";
 
@@ -83,36 +90,47 @@ export function setup(ctx) {
 
   function detectCharacterNameFromHeader() {
     try {
-      const blacklisted = /^(자료|메뉴|설정|채팅|목록|검색|프로필|추론|프리셋|연결|탐색기|배경화면|정규식|분기|테마|확장|weaver|loom|lumiverse|openrouter|gemini|claude|gpt|gemma)$/i;
+      const blacklisted = /^(자료|메뉴|설정|채팅|목록|검색|프로필|추론|프리셋|연결|탐색기|배경화면|정규식|분기|테마|확장|횟수|weaver|loom|lumiverse|openrouter|gemini|claude|gpt|gemma)$/i;
+      const isInvalidName = (str) => {
+        if (!str || str.length < 2 || str.length > 20) return true;
+        if (blacklisted.test(str)) return true;
+        if (/^[\d\s.,:/"'=\-+#@!?()[\]{}]+$/.test(str)) return true;
+        if (str.includes("=")) return true;
+        return false;
+      };
+
       const topTexts = Array.from(document.querySelectorAll("header *, nav *, div, span, h1, h2, h3, p")).filter((el) => {
         if (el.children.length > 0) return false;
         if (!isElementInViewport(el)) return false;
         const r = el.getBoundingClientRect();
-        return r.top >= 4 && r.top <= 72 && r.left >= 36 && r.left <= window.innerWidth * 0.65;
+        return r.top >= 4 && r.top <= 68 && r.left >= 36 && r.left <= window.innerWidth * 0.65;
       });
 
+      // 1순위: 모델명이 함께 표시되는 상단 채팅방 헤더 제목
       for (const el of topTexts) {
         const txt = (el.textContent || "").trim();
-        if (!txt || txt.length > 22 || blacklisted.test(txt)) continue;
+        if (isInvalidName(txt)) continue;
         const parentTxt = (el.parentElement?.parentElement?.innerText || "").trim();
         if (parentTxt.includes("·") || /gemini|claude|gpt|argon|flash|carbon|gemma/i.test(parentTxt)) {
           return txt;
         }
       }
 
+      // 2순위: document.title
+      if (document.title) {
+        const t = document.title.split(/[-|·]/)[0].trim();
+        if (!isInvalidName(t)) return t;
+      }
+
+      // 3순위: 상단 영역의 유효한 한글/영문 이름
       for (const el of topTexts) {
         const txt = (el.textContent || "").trim();
-        if (txt && txt.length >= 1 && txt.length <= 20 && !blacklisted.test(txt) && !/^\d+$/.test(txt)) {
+        if (!isInvalidName(txt) && /[가-힣a-zA-Z]/.test(txt)) {
           return txt;
         }
       }
-
-      if (document.title) {
-        const t = document.title.split(/[-|·]/)[0].trim();
-        if (t && t.length <= 20 && !blacklisted.test(t)) return t;
-      }
     } catch (_) {}
-    return "상대 캐릭터";
+    return "현재 채팅방";
   }
 
   function getCurrentRoomKey() {
@@ -284,7 +302,7 @@ export function setup(ctx) {
     const titleEl = panel.querySelector("#sgh-panel-title");
     const charName = detectCharacterNameFromHeader();
     if (titleEl) {
-      titleEl.textContent = charName && charName !== "상대 캐릭터" ? `👻 ${charName} · 고스트 대화창` : "👻 고스트 대화창";
+      titleEl.textContent = charName !== "현재 채팅방" ? `👻 ${charName} · 고스트 대화창` : "👻 고스트 대화창";
     }
 
     const thread = panel.querySelector("#spindle-ghost-thread");
@@ -292,7 +310,7 @@ export function setup(ctx) {
 
     thread.innerHTML = "";
     if (ghostHistory.length === 0) {
-      thread.innerHTML = `<div id="sgh-empty-hint" style="font-size:12px; color:#9ca3af; text-align:center; padding:8px 0;">${escapeHtml(charName)} 방 전용 고스트 모드입니다. 아래 입력창에 질문을 입력해 보세요.</div>`;
+      thread.innerHTML = `<div id="sgh-empty-hint" style="font-size:12px; color:#9ca3af; text-align:center; padding:8px 0;">${escapeHtml(charName)} 전용 고스트 모드입니다. 아래 입력창에 질문을 입력해 보세요.</div>`;
       return;
     }
 
@@ -371,7 +389,7 @@ export function setup(ctx) {
     const titleEl = panel.querySelector("#sgh-panel-title");
     const charName = detectCharacterNameFromHeader();
     if (titleEl) {
-      titleEl.textContent = charName && charName !== "상대 캐릭터" ? `👻 ${charName} · 고스트 대화창` : "👻 고스트 대화창";
+      titleEl.textContent = charName !== "현재 채팅방" ? `👻 ${charName} · 고스트 대화창` : "👻 고스트 대화창";
     }
 
     const thread = panel.querySelector("#spindle-ghost-thread");
@@ -653,96 +671,85 @@ export function setup(ctx) {
     updateGhostPanelLayout();
   }
 
-  function attachSendInterceptor() {
-    if (document.body.dataset.spindleGhostIntercepted === "1") return;
-    document.body.dataset.spindleGhostIntercepted = "1";
+  const clearTextareaValue = (textarea) => {
+    const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value");
+    if (proto && proto.set) {
+      proto.set.call(textarea, "");
+    } else {
+      textarea.value = "";
+    }
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    textarea.dispatchEvent(new Event("change", { bubbles: true }));
+  };
 
-    const clearTextareaValue = (textarea) => {
-      const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value");
-      if (proto && proto.set) {
-        proto.set.call(textarea, "");
-      } else {
-        textarea.value = "";
-      }
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-      textarea.dispatchEvent(new Event("change", { bubbles: true }));
-    };
+  const executeGhostSubmit = (e) => {
+    if (!isGhostActive) return false;
 
-    const executeGhostSubmit = (e) => {
-      if (!isGhostActive) return false;
+    const textarea = getBottomTextarea();
+    if (!textarea) return false;
 
-      const textarea = getBottomTextarea();
-      if (!textarea) return false;
+    const val = (textarea.value || "").trim();
 
-      const val = (textarea.value || "").trim();
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
 
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
+    if (!val) return true;
 
-      if (!val) return true;
-
-      const now = Date.now();
-      if (now - lastInterceptAt < 450) {
-        clearTextareaValue(textarea);
-        return true;
-      }
-      lastInterceptAt = now;
-
+    const now = Date.now();
+    if (now - lastInterceptAt < 450) {
       clearTextareaValue(textarea);
-      sendGhostMessage(val);
       return true;
-    };
+    }
+    lastInterceptAt = now;
 
-    const isSendButtonTarget = (target) => {
-      if (!target) return false;
-      if (
-        target.closest("#spindle-ghost-panel") ||
-        target.closest("#spindle-ghost-toggle-btn") ||
-        target.closest("#spindle-ghost-cfg-btn")
-      ) {
-        return false;
-      }
+    clearTextareaValue(textarea);
+    sendGhostMessage(val);
+    return true;
+  };
 
-      const textarea = getBottomTextarea();
-      if (!textarea) return false;
-      const tRect = textarea.getBoundingClientRect();
+  const isSendButtonTarget = (target) => {
+    if (!target) return false;
+    if (
+      target.closest("#spindle-ghost-panel") ||
+      target.closest("#spindle-ghost-toggle-btn") ||
+      target.closest("#spindle-ghost-cfg-btn")
+    ) {
+      return false;
+    }
 
-      const btn = target.closest("button, [role='button']");
-      if (!btn) return false;
-      const bRect = btn.getBoundingClientRect();
+    const textarea = getBottomTextarea();
+    if (!textarea) return false;
+    const tRect = textarea.getBoundingClientRect();
 
-      const isBottomArea = bRect.top >= tRect.top - 20 && bRect.bottom <= tRect.bottom + 25;
-      const isRightSendArea = bRect.left >= Math.min(tRect.right - 20, window.innerWidth * 0.75);
-      return isBottomArea && isRightSendArea;
-    };
+    const btn = target.closest("button, [role='button']");
+    if (!btn) return false;
+    const bRect = btn.getBoundingClientRect();
 
-    ["pointerdown", "touchstart", "touchend", "mousedown", "click"].forEach((evtType) => {
-      document.addEventListener(
-        evtType,
-        (e) => {
-          if (!isGhostActive) return;
-          if (isSendButtonTarget(e.target)) {
-            executeGhostSubmit(e);
-          }
-        },
-        true
-      );
-    });
+    const isBottomArea = bRect.top >= tRect.top - 20 && bRect.bottom <= tRect.bottom + 25;
+    const isRightSendArea = bRect.left >= Math.min(tRect.right - 20, window.innerWidth * 0.75);
+    return isBottomArea && isRightSendArea;
+  };
 
-    document.addEventListener(
-      "submit",
-      (e) => {
-        if (!isGhostActive) return;
-        executeGhostSubmit(e);
-      },
-      true
-    );
-  }
+  const onCaptureTouchOrClick = (e) => {
+    if (!isGhostActive) return;
+    if (isSendButtonTarget(e.target)) {
+      executeGhostSubmit(e);
+    }
+  };
+
+  const onCaptureSubmit = (e) => {
+    if (!isGhostActive) return;
+    executeGhostSubmit(e);
+  };
+
+  const interceptEvents = ["pointerdown", "touchstart", "touchend", "mousedown", "click"];
+  interceptEvents.forEach((evtType) => {
+    document.addEventListener(evtType, onCaptureTouchOrClick, true);
+  });
+  document.addEventListener("submit", onCaptureSubmit, true);
 
   function ensureTopHeaderButtons() {
-    attachSendInterceptor();
-
     const activeTextarea = getBottomTextarea();
     const existingGhostBtn = document.getElementById("spindle-ghost-toggle-btn");
     const existingCfgBtn = document.getElementById("spindle-ghost-cfg-btn");
@@ -811,6 +818,9 @@ export function setup(ctx) {
 
     if (/배경화면|정규식|테마|확장/.test(parent.innerText || "")) return;
 
+    // 이미 부모 안에 버튼이 삽입되어 있다면 중복 생성 방지
+    if (parent.querySelector("#spindle-ghost-toggle-btn")) return;
+
     const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
 
     const ghostBtn = document.createElement("button");
@@ -877,7 +887,6 @@ export function setup(ctx) {
       </svg>
     `;
 
-    // 350ms 쿨다운으로 모바일 터치 중복 이벤트(켜졌다 바로 꺼짐) 원천 차단
     ghostBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -904,11 +913,30 @@ export function setup(ctx) {
   }
 
   ensureTopHeaderButtons();
-  setInterval(ensureTopHeaderButtons, 900);
+  const loopId = setInterval(ensureTopHeaderButtons, 900);
 
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", updateGhostPanelLayout);
     window.visualViewport.addEventListener("scroll", updateGhostPanelLayout);
   }
   window.addEventListener("resize", updateGhostPanelLayout);
+
+  // 다음 재시작/업데이트 시 기존 루프와 UI를 완전히 청소하는 클린업 함수 등록
+  window.__spindleGhostCleanup = () => {
+    clearInterval(loopId);
+    interceptEvents.forEach((evtType) => {
+      document.removeEventListener(evtType, onCaptureTouchOrClick, true);
+    });
+    document.removeEventListener("submit", onCaptureSubmit, true);
+    if (window.visualViewport) {
+      window.visualViewport.removeEventListener("resize", updateGhostPanelLayout);
+      window.visualViewport.removeEventListener("scroll", updateGhostPanelLayout);
+    }
+    window.removeEventListener("resize", updateGhostPanelLayout);
+
+    document.getElementById("spindle-ghost-toggle-btn")?.remove();
+    document.getElementById("spindle-ghost-cfg-btn")?.remove();
+    document.getElementById("spindle-ghost-panel")?.remove();
+    document.getElementById("spindle-ghost-cfg-modal")?.remove();
+  };
 }
