@@ -8,7 +8,6 @@ export function setup(ctx) {
   const GHOST_CFG_KEY = "spindle_ghost_mode_cfg_v1";
   const GHOST_HIST_PREFIX = "spindle_ghost_hist_v1_";
   const GHOST_NOTE_PREFIX = "spindle_ghost_note_v1_";
-  const GHOST_CAPTURED_SYS_PREFIX = "spindle_ghost_sys_v1_";
 
   const DEFAULT_CFG = {
     model: "google/gemma-4-26b-a4b-it",
@@ -45,10 +44,6 @@ export function setup(ctx) {
     return (roomKey || getCurrentRoomKey()).replace(GHOST_HIST_PREFIX, GHOST_NOTE_PREFIX);
   }
 
-  function getRoomCapturedSysKey(roomKey) {
-    return (roomKey || getCurrentRoomKey()).replace(GHOST_HIST_PREFIX, GHOST_CAPTURED_SYS_PREFIX);
-  }
-
   function loadRoomNote(roomKey) {
     try {
       return localStorage.getItem(getRoomNoteKey(roomKey)) || "";
@@ -60,24 +55,6 @@ export function setup(ctx) {
   function saveRoomNote(roomKey, noteText) {
     try {
       localStorage.setItem(getRoomNoteKey(roomKey), (noteText || "").trim());
-    } catch (_) {}
-  }
-
-  function loadCapturedSystemPrompt(roomKey) {
-    try {
-      return localStorage.getItem(getRoomCapturedSysKey(roomKey)) || "";
-    } catch (_) {
-      return "";
-    }
-  }
-
-  function saveCapturedSystemPrompt(roomKey, sysText) {
-    if (!roomKey || !sysText || sysText.length < 15) return;
-    try {
-      const prev = loadCapturedSystemPrompt(roomKey);
-      if (prev && prev.includes(sysText.slice(0, 100))) return;
-      const combined = prev ? `${prev}\n\n${sysText}` : sysText;
-      localStorage.setItem(getRoomCapturedSysKey(roomKey), combined.slice(0, 14000));
     } catch (_) {}
   }
 
@@ -186,6 +163,7 @@ export function setup(ctx) {
     return true;
   }
 
+  // '/진단' 명령어용 내부 구조 리포트 (다른 확장 개발 시 참고용)
   async function runStorageDiagnostics(charName) {
     const lines = [];
     lines.push(`[진단 리포트 — 대상: ${charName}]`);
@@ -323,214 +301,135 @@ export function setup(ctx) {
     return lines.join("\n");
   }
 
-  function extractPromptFieldsFromPayload(dataObj, charName) {
-    const found = [];
-    const seen = new Set();
-
-    const walk = (node, depth = 0, parentKey = "") => {
-      if (!node || typeof node !== "object" || depth > 5) return;
-      if (Array.isArray(node)) {
-        for (let i = 0; i < Math.min(node.length, 50); i++) {
-          walk(node[i], depth + 1, parentKey);
-        }
-        return;
-      }
-
-      const objName = (node.name || node.title || node.char_name || node.characterName || "").toString().trim();
-      const isMatchingChar = charName && charName !== "현재 채팅방" && objName === charName;
-
-      for (const [k, v] of Object.entries(node)) {
-        const lk = k.toLowerCase();
-        if (/summary|summarize|memory|memories|messages|history|logs|embedding|avatar|image|thumbnail/i.test(lk)) {
-          continue;
-        }
-        if (typeof v === "string") {
-          const clean = v.trim();
-          if (clean.length < 10 || clean.length > 8000) continue;
-          if (/api|key|token|model|url|endpoint|theme|css|html|id|uuid|date|time|version/i.test(lk)) continue;
-
-          if (
-            isMatchingChar ||
-            /persona|user_prompt|user_description|user_info|player_profile|user_persona|system_prompt|char_persona|character_prompt|personality|scenario|world_info|description|char_setting|character_info|prompt|background|appearance|traits/i.test(lk) ||
-            /persona|character|char/i.test(parentKey)
-          ) {
-            const label = objName ? `${objName} - ${k}` : k;
-            const sig = `${label}:${clean.slice(0, 80)}`;
-            if (!seen.has(sig)) {
-              seen.add(sig);
-              found.push(`[${label}]\n${clean}`);
-            }
-          }
-        } else if (v && typeof v === "object") {
-          walk(v, depth + 1, lk);
-        }
-      }
-    };
-
-    walk(dataObj, 0, "");
-    return found.join("\n\n");
-  }
-
-  function captureRequestBody(url, bodyStr) {
-    if (!bodyStr || bodyStr.includes("SPINDLE_GHOST_ASSISTANT_TAG")) return;
-    try {
-      if (/chat\/completions|generateContent|messages|openrouter|generativelanguage|anthropic|openai/i.test(url)) {
-        const payload = JSON.parse(bodyStr);
-        const sysParts = [];
-        if (Array.isArray(payload.messages)) {
-          for (const m of payload.messages) {
-            if (m && (m.role === "system" || m.role === "developer") && typeof m.content === "string") {
-              sysParts.push(m.content);
-            }
-          }
-        }
-        if (typeof payload.system === "string") sysParts.push(payload.system);
-        if (Array.isArray(payload.systemInstruction?.parts)) {
-          for (const p of payload.systemInstruction.parts) {
-            if (typeof p?.text === "string") sysParts.push(p.text);
-          }
-        }
-        if (sysParts.length > 0) {
-          saveCapturedSystemPrompt(getCurrentRoomKey(), sysParts.join("\n\n"));
-        }
-      }
-    } catch (_) {}
-  }
-
-  const origFetch = window.fetch;
-  window.fetch = async function (...args) {
-    const [resource, config] = args;
-    const url = typeof resource === "string" ? resource : resource?.url || "";
-    const bodyStr = typeof config?.body === "string" ? config.body : "";
-    const isGhostReq = bodyStr.includes("SPINDLE_GHOST_ASSISTANT_TAG");
-
-    if (!isGhostReq && bodyStr) {
-      captureRequestBody(url, bodyStr);
-    }
-
-    const response = await origFetch.apply(this, args);
-
-    try {
-      if (!isGhostReq && response && response.ok) {
-        const ct = response.headers?.get("content-type") || "";
-        if (ct.includes("application/json")) {
-          response
-            .clone()
-            .json()
-            .then((jsonData) => {
-              const charName = detectCharacterNameFromHeader();
-              const extracted = extractPromptFieldsFromPayload(jsonData, charName);
-              if (extracted) {
-                saveCapturedSystemPrompt(getCurrentRoomKey(), extracted);
-              }
-            })
-            .catch(() => {});
-        }
-      }
-    } catch (_) {}
-
-    return response;
-  };
-
-  async function extractCharacterAndPersonaInfo(charName, roomKey) {
-    const charChunks = [];
-    const personaChunks = [];
-    const seen = new Set();
-
-    const pushUnique = (targetArr, label, val) => {
-      if (typeof val !== "string") return;
-      const clean = val.trim();
-      if (clean.length < 8 || clean.length > 8000) return;
-      const sig = `${label}:${clean.slice(0, 90)}`;
-      if (seen.has(sig)) return;
-      seen.add(sig);
-      targetArr.push(`[${label}]\n${clean}`);
-    };
-
-    const inspectObject = (obj, depth = 0, parentKey = "") => {
-      if (!obj || typeof obj !== "object" || depth > 5) return;
-
-      if (Array.isArray(obj)) {
-        for (let i = 0; i < Math.min(obj.length, 60); i++) {
-          inspectObject(obj[i], depth + 1, parentKey);
-        }
-        return;
-      }
-
-      const objName = (obj.name || obj.title || obj.char_name || obj.characterName || "").toString().trim();
-      const isMatchingChar = charName && charName !== "현재 채팅방" && objName === charName;
-      const isActivePersona =
-        (/persona/i.test(parentKey) || obj.type === "persona" || obj.isPersona === true) &&
-        (obj.isActive === true || obj.active === true || obj.selected === true || !("isActive" in obj));
-
-      for (const [k, v] of Object.entries(obj)) {
-        const lk = k.toLowerCase();
-        if (/summary|summarize|memory|memories|messages|history|logs|embedding|avatar|image|thumbnail/i.test(lk)) {
-          continue;
-        }
-
-        if (typeof v === "string") {
-          if (
-            isActivePersona ||
-            /persona|user_prompt|user_description|user_info|player_profile|user_persona|userbio/i.test(lk)
-          ) {
-            if (!/api|key|token|model|url|id|uuid|date|time|version/i.test(lk)) {
-              pushUnique(personaChunks, objName ? `페르소나(${objName}) - ${k}` : k, v);
-            }
-          } else if (
-            isMatchingChar ||
-            /system_prompt|char_persona|character_prompt|personality|scenario|world_info|first_mes|description|char_setting|character_info|prompt|background|appearance|traits/i.test(lk)
-          ) {
-            if (!/api|key|token|model|url|endpoint|theme|css|html|id|uuid|date|time|version/i.test(lk)) {
-              pushUnique(charChunks, objName ? `${objName} - ${k}` : k, v);
-            }
-          }
-        } else if (v && typeof v === "object") {
-          inspectObject(v, depth + 1, lk);
-        }
-      }
-    };
+  // 루미버스(Spindle) 공식 ctx API를 통한 캐릭터 프롬프트 & 페르소나 원문 자동 추출 (요약 제외)
+  async function fetchSpindleCharacterAndPersona(charNameHint, roomKey) {
+    const charSections = [];
+    const personaSections = [];
+    const debugNotes = [];
 
     const manualNote = loadRoomNote(roomKey);
     if (manualNote) {
-      pushUnique(charChunks, "사용자 지정 캐릭터·페르소나 프롬프트", manualNote);
-    }
-
-    const capturedSys = loadCapturedSystemPrompt(roomKey);
-    if (capturedSys) {
-      pushUnique(charChunks, "루미버스 캐릭터·페르소나 데이터", capturedSys);
+      charSections.push(`[사용자 추가 메모]\n${manualNote}`);
     }
 
     try {
-      if (ctx && typeof ctx === "object") {
-        inspectObject(ctx, 0, "ctx");
+      if (ctx?.permissions && typeof ctx.permissions.request === "function") {
+        try {
+          await ctx.permissions.request(["chats:read", "characters:read", "messages:read", "settings:read"]);
+        } catch (_) {}
       }
-    } catch (_) {}
 
-    for (const store of [localStorage, sessionStorage]) {
-      try {
-        for (let i = 0; i < store.length; i++) {
-          const k = store.key(i);
-          if (!k || k.startsWith("spindle_ghost_") || /api|key|token|cache|summary/i.test(k)) continue;
-          const raw = store.getItem(k);
-          if (!raw || raw.length < 8) continue;
+      let activeChat = null;
+      if (typeof ctx?.getActiveChat === "function") {
+        activeChat = await ctx.getActiveChat();
+      }
 
-          if (raw.startsWith("{") || raw.startsWith("[")) {
-            try {
-              inspectObject(JSON.parse(raw), 0, k.toLowerCase());
-            } catch (_) {}
-          } else if (/persona/i.test(k)) {
-            pushUnique(personaChunks, k, raw);
-          } else if (charName && raw.includes(charName) && /character|char|prompt|scenario/i.test(k)) {
-            pushUnique(charChunks, k, raw);
+      const charId =
+        activeChat?.characterId ||
+        activeChat?.character_id ||
+        activeChat?.charId ||
+        activeChat?.character?.id ||
+        null;
+
+      let charObj = activeChat?.character || null;
+      if (charId && typeof ctx?.characters?.get === "function") {
+        try {
+          const fetchedChar = await ctx.characters.get(charId);
+          if (fetchedChar) charObj = fetchedChar;
+        } catch (e) {
+          debugNotes.push(`characters.get 오류: ${e?.message}`);
+        }
+      }
+
+      if (charObj && typeof charObj === "object") {
+        const skipFields = new Set([
+          "id", "uuid", "avatar", "image", "thumbnail", "icon", "createdAt", "updatedAt",
+          "created_at", "updated_at", "chatCount", "messageCount", "tags", "summary", "summaries"
+        ]);
+        const cLines = [];
+        for (const [k, v] of Object.entries(charObj)) {
+          if (skipFields.has(k)) continue;
+          if (typeof v === "string" && v.trim().length > 0) {
+            cLines.push(`- ${k}: ${v.trim()}`);
+          } else if (v && typeof v === "object" && !Array.isArray(v)) {
+            for (const [subK, subV] of Object.entries(v)) {
+              if (!skipFields.has(subK) && typeof subV === "string" && subV.trim().length > 0) {
+                cLines.push(`- ${k}.${subK}: ${subV.trim()}`);
+              }
+            }
           }
         }
-      } catch (_) {}
+        if (cLines.length > 0) {
+          charSections.push(`[캐릭터 원문 설정 (${charObj.name || charNameHint})]\n${cLines.join("\n")}`);
+        }
+      }
+
+      const personaCandidates = [
+        activeChat?.persona,
+        activeChat?.userPersona,
+        activeChat?.user_persona
+      ];
+
+      if (typeof ctx?.settings?.get === "function") {
+        for (const sKey of ["persona", "personas", "activePersona", "userPersona", "profile"]) {
+          try {
+            const sVal = await ctx.settings.get(sKey);
+            if (sVal) personaCandidates.push(sVal);
+          } catch (_) {}
+        }
+      }
+
+      const seenPersona = new Set();
+      for (const pItem of personaCandidates) {
+        if (!pItem) continue;
+        if (typeof pItem === "string" && pItem.trim().length > 2) {
+          if (!seenPersona.has(pItem.trim())) {
+            seenPersona.add(pItem.trim());
+            personaSections.push(pItem.trim());
+          }
+        } else if (Array.isArray(pItem)) {
+          const activeOne = pItem.find((x) => x && (x.isActive || x.active || x.selected || x.id === activeChat?.personaId)) || pItem[0];
+          if (activeOne && typeof activeOne === "object") {
+            const pText = Object.entries(activeOne)
+              .filter(([k, v]) => typeof v === "string" && v.trim() && !/id|avatar|image|url|date/i.test(k))
+              .map(([k, v]) => `- ${k}: ${v.trim()}`)
+              .join("\n");
+            if (pText && !seenPersona.has(pText)) {
+              seenPersona.add(pText);
+              personaSections.push(pText);
+            }
+          }
+        } else if (typeof pItem === "object") {
+          const pText = Object.entries(pItem)
+            .filter(([k, v]) => typeof v === "string" && v.trim() && !/id|avatar|image|url|date/i.test(k))
+            .map(([k, v]) => `- ${k}: ${v.trim()}`)
+            .join("\n");
+          if (pText && !seenPersona.has(pText)) {
+            seenPersona.add(pText);
+            personaSections.push(pText);
+          }
+        }
+      }
+
+      if (activeChat && typeof activeChat === "object") {
+        const extraChatPersona = [];
+        for (const [k, v] of Object.entries(activeChat)) {
+          if (/persona|user_?name|user_?desc|user_?prompt|player/i.test(k) && typeof v === "string" && v.trim()) {
+            extraChatPersona.push(`- ${k}: ${v.trim()}`);
+          }
+        }
+        if (extraChatPersona.length > 0) {
+          personaSections.push(extraChatPersona.join("\n"));
+        }
+      }
+    } catch (err) {
+      debugNotes.push(`Spindle API 예외: ${err?.message}`);
     }
 
     return {
-      characterPromptText: charChunks.join("\n\n").slice(0, 9500),
-      personaPromptText: personaChunks.join("\n\n").slice(0, 4000)
+      characterPromptText: charSections.join("\n\n").slice(0, 11000),
+      personaPromptText: personaSections.join("\n\n").slice(0, 4500),
+      debugNotes: debugNotes.join("; ")
     };
   }
 
@@ -555,7 +454,27 @@ export function setup(ctx) {
     return Math.min(bottomFromViewport, Math.round(viewH * 0.55));
   }
 
-  function collectRecentChatContext(maxMessages = 14) {
+  async function collectRecentChatContext(maxMessages = 14) {
+    try {
+      if (typeof ctx?.messages?.getRecent === "function") {
+        const recent = await ctx.messages.getRecent(maxMessages);
+        if (Array.isArray(recent) && recent.length > 0) {
+          const formatted = recent
+            .map((m) => {
+              const role = (m.role || m.sender || "").toLowerCase();
+              const content = (m.content || m.text || "").trim();
+              if (!content) return "";
+              const tag = role === "user" || m.isUser ? "[유저(플레이어) 발화]" : "[상대 캐릭터(AI) 발화]";
+              return `${tag}\n${content}`;
+            })
+            .filter(Boolean);
+          if (formatted.length > 0) {
+            return formatted.join("\n\n---\n\n");
+          }
+        }
+      }
+    } catch (_) {}
+
     const messages = [];
     const screenMidX = window.innerWidth / 2;
 
@@ -816,7 +735,7 @@ export function setup(ctx) {
     const targetRoomKey = activeRoomKey;
     const charName = detectCharacterNameFromHeader();
 
-    // '/진단' 입력 시 ghostHistory에도 영구 기록하여 절대 사라지지 않게 유지 + 클립보드 자동 복사
+    // 1) '/진단' 명령어 유지 (내부 구조 확인 및 자동 복사)
     if (/^\/(진단|diag|debug)$/i.test(trimmedPrompt)) {
       isRequesting = true;
       try {
@@ -832,6 +751,31 @@ export function setup(ctx) {
         saveRoomHistory(targetRoomKey, ghostHistory);
         appendGhostBubble("assistant", report);
         copyPlainText(report);
+      } finally {
+        isRequesting = false;
+      }
+      return;
+    }
+
+    // 2) '/연동확인' 명령어 유지 (캐릭터·페르소나 프롬프트 연동 글자 수 확인)
+    if (/^\/(연동확인|check)$/i.test(trimmedPrompt)) {
+      isRequesting = true;
+      try {
+        ghostHistory.push({ role: "user", content: trimmedPrompt });
+        saveRoomHistory(targetRoomKey, ghostHistory);
+        appendGhostBubble("user", trimmedPrompt);
+
+        const { characterPromptText, personaPromptText, debugNotes } = await fetchSpindleCharacterAndPersona(charName, targetRoomKey);
+        const statusMsg = [
+          `[Spindle 공식 API 연동 상태 — ${charName}]`,
+          `- 캐릭터 프롬프트: ${characterPromptText ? `연동됨 (${characterPromptText.length}자)` : "미감지"}`,
+          `- 유저 페르소나: ${personaPromptText ? `연동됨 (${personaPromptText.length}자)` : "미감지"}`,
+          debugNotes ? `- 참고: ${debugNotes}` : ""
+        ].filter(Boolean).join("\n");
+
+        ghostHistory.push({ role: "assistant", content: statusMsg });
+        saveRoomHistory(targetRoomKey, ghostHistory);
+        appendGhostBubble("assistant", statusMsg);
       } finally {
         isRequesting = false;
       }
@@ -855,20 +799,24 @@ export function setup(ctx) {
     const loadingEl = appendGhostBubble("assistant", "분석 중...", true);
 
     const cfg = loadCfg();
-    const recentChat = collectRecentChatContext(14);
-    const { characterPromptText, personaPromptText } = await extractCharacterAndPersonaInfo(charName, targetRoomKey);
+    const [recentChat, promptData] = await Promise.all([
+      collectRecentChatContext(14),
+      fetchSpindleCharacterAndPersona(charName, targetRoomKey)
+    ]);
+
+    const { characterPromptText, personaPromptText } = promptData;
 
     const promptSections = [
-      `[SPINDLE_GHOST_ASSISTANT_TAG] 당신은 현재 진행 중인 롤플레이 채팅을 밖에서 함께 지켜보는 '고스트 어시스턴트'입니다.`,
+      `당신은 현재 진행 중인 롤플레이 채팅을 밖에서 함께 지켜보는 '고스트 어시스턴트'입니다.`,
       `[역할 구분 핵심 규칙 — 절대 혼동 금지]`,
       `1. 지금 당신에게 질문하는 사람(사용자)은 '[유저(플레이어) 발화]'를 직접 조종하는 플레이어입니다.`,
       `2. '[상대 캐릭터(AI) 발화]'는 AI가 연기하는 상대방 캐릭터(${charName})의 서술입니다. 상대 캐릭터의 지문이나 상태창에 여러 인물이 언급되더라도, 플레이어가 조종하는 주인공(유저)과 상대 AI 캐릭터를 절대 뒤바꾸지 마세요.`,
-      `3. 아래 제공되는 [캐릭터 설정 / 프롬프트], [유저 페르소나 설정], [최근 대화 내역]을 종합해 사용자의 질문에 대해 메타 시점에서 명확하게 답변해 주세요.`,
+      `3. 아래 제공되는 [캐릭터 원문 설정], [유저 페르소나 설정], [최근 대화 내역]을 종합해 사용자의 질문(상대 캐릭터의 프로필·과거사·현재 심리·숨겨진 의도·공략 팁·다음 인풋 추천 등)에 대해 메타 시점에서 명확하게 답변해 주세요.`,
       `4. 캐릭터로 빙의해 대사를 치지 말고, 관찰자/조언자 톤의 한국어로 답변하세요.`
     ];
 
     if (characterPromptText) {
-      promptSections.push(`\n[캐릭터 설정 / 프롬프트]\n${characterPromptText}`);
+      promptSections.push(`\n[캐릭터 원문 설정]\n${characterPromptText}`);
     }
     if (personaPromptText) {
       promptSections.push(`\n[유저 페르소나 설정]\n${personaPromptText}`);
@@ -878,7 +826,7 @@ export function setup(ctx) {
     const systemInstruction = promptSections.join("\n");
 
     try {
-      const res = await origFetch("https://openrouter.ai/api/v1/chat/completions", {
+      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -931,7 +879,7 @@ export function setup(ctx) {
     const cfg = loadCfg();
     const detectedKey = findOpenRouterApiKey();
     const charName = detectCharacterNameFromHeader();
-    const { characterPromptText, personaPromptText } = await extractCharacterAndPersonaInfo(charName, activeRoomKey);
+    const { characterPromptText, personaPromptText } = await fetchSpindleCharacterAndPersona(charName, activeRoomKey);
     const currentNote = loadRoomNote(activeRoomKey);
     const hasAutoData = Boolean(characterPromptText || personaPromptText);
 
@@ -1000,10 +948,10 @@ export function setup(ctx) {
 
         <div>
           <div style="font-size:12px; color:#c4b5fd; font-weight:600; margin-bottom:5px;">
-            ${escapeHtml(charName)} 방 캐릭터/페르소나 프롬프트
-            ${hasAutoData ? "<span style='color:#34d399; font-weight:400;'>(연동 완료)</span>" : "<span style='color:#fbbf24; font-weight:400;'>(추가 메모 가능)</span>"}
+            ${escapeHtml(charName)} 방 연동 상태
+            ${hasAutoData ? "<span style='color:#34d399; font-weight:400;'>(Spindle 자동 연동됨)</span>" : "<span style='color:#fbbf24; font-weight:400;'>(권한 허용 필요)</span>"}
           </div>
-          <textarea id="sgh-note-input" rows="4" placeholder="추가로 강조할 설정이 있으면 입력하세요." style="
+          <textarea id="sgh-note-input" rows="3" placeholder="자동 연동 외에 추가로 참고시킬 설정이 있으면 입력하세요 (비워두어도 자동 연동됨)." style="
             width:100%; box-sizing:border-box; background:#121118; border:1px solid #374151;
             border-radius:10px; padding:9px 11px; color:#f3f4f6; font-size:12.5px; line-height:1.45;
             resize:vertical; outline:none; font-family:inherit;
@@ -1341,7 +1289,6 @@ export function setup(ctx) {
   window.__spindleGhostCleanup = () => {
     clearTimeout(timer);
     observer.disconnect();
-    window.fetch = origFetch;
     interceptEvents.forEach((evtType) => {
       document.removeEventListener(evtType, onCaptureTouchOrClick, true);
     });
