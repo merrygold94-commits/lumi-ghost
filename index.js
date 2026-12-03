@@ -233,69 +233,12 @@ export function setup(ctx) {
     } catch (_) {}
 
     try {
-      if (window.indexedDB && typeof window.indexedDB.databases === "function") {
-        const dbs = await window.indexedDB.databases();
-        if (!dbs || dbs.length === 0) {
-          lines.push(`\n5) IndexedDB: 조회된 DB 없음`);
-        } else {
-          const dbLines = [];
-          for (const dbInfo of dbs) {
-            if (!dbInfo?.name) continue;
-            await new Promise((resolve) => {
-              const req = window.indexedDB.open(dbInfo.name);
-              req.onerror = () => {
-                dbLines.push(`  - DB[${dbInfo.name}]: 열기 실패`);
-                resolve();
-              };
-              req.onsuccess = () => {
-                const db = req.result;
-                const stores = Array.from(db.objectStoreNames || []);
-                if (stores.length === 0) {
-                  dbLines.push(`  - DB[${dbInfo.name}]: 스토어 없음`);
-                  db.close();
-                  resolve();
-                  return;
-                }
-                try {
-                  const tx = db.transaction(stores, "readonly");
-                  tx.oncomplete = () => {
-                    db.close();
-                    resolve();
-                  };
-                  tx.onerror = () => {
-                    db.close();
-                    resolve();
-                  };
-                  for (const sName of stores) {
-                    const st = tx.objectStore(sName);
-                    const countReq = st.count();
-                    const allReq = st.getAll(null, 2);
-                    allReq.onsuccess = () => {
-                      const sample = Array.isArray(allReq.result) ? allReq.result[0] : null;
-                      const sampleKeys =
-                        sample && typeof sample === "object"
-                          ? Object.keys(sample).slice(0, 12).join(",")
-                          : typeof sample;
-                      dbLines.push(
-                        `  - DB[${dbInfo.name}].${sName} (count=${countReq.result ?? "?"}): keys=[${sampleKeys || "empty"}]`
-                      );
-                    };
-                  }
-                } catch (err) {
-                  dbLines.push(`  - DB[${dbInfo.name}]: 트랜잭션 오류(${err?.message})`);
-                  db.close();
-                  resolve();
-                }
-              };
-            });
-          }
-          lines.push(`\n5) IndexedDB (${dbs.length}개):\n${dbLines.join("\n")}`);
-        }
-      } else {
-        lines.push(`\n5) IndexedDB.databases(): 미지원 환경`);
+      if (typeof ctx?.permissions?.getGranted === "function") {
+        const granted = await ctx.permissions.getGranted();
+        lines.push(`\n5) granted permissions: ${JSON.stringify(granted)}`);
       }
     } catch (e) {
-      lines.push(`\n5) IndexedDB 오류: ${e?.message}`);
+      lines.push(`\n5) permissions 확인 오류: ${e?.message}`);
     }
 
     return lines.join("\n");
@@ -313,15 +256,13 @@ export function setup(ctx) {
     }
 
     try {
-      if (ctx?.permissions && typeof ctx.permissions.request === "function") {
-        try {
-          await ctx.permissions.request(["chats:read", "characters:read", "messages:read", "settings:read"]);
-        } catch (_) {}
-      }
-
       let activeChat = null;
       if (typeof ctx?.getActiveChat === "function") {
-        activeChat = await ctx.getActiveChat();
+        try {
+          activeChat = await ctx.getActiveChat();
+        } catch (e) {
+          debugNotes.push(`getActiveChat: ${e?.message}`);
+        }
       }
 
       const charId =
@@ -337,7 +278,7 @@ export function setup(ctx) {
           const fetchedChar = await ctx.characters.get(charId);
           if (fetchedChar) charObj = fetchedChar;
         } catch (e) {
-          debugNotes.push(`characters.get 오류: ${e?.message}`);
+          debugNotes.push(`characters.get: ${e?.message}`);
         }
       }
 
@@ -423,13 +364,13 @@ export function setup(ctx) {
         }
       }
     } catch (err) {
-      debugNotes.push(`Spindle API 예외: ${err?.message}`);
+      debugNotes.push(`Spindle API: ${err?.message}`);
     }
 
     return {
       characterPromptText: charSections.join("\n\n").slice(0, 11000),
       personaPromptText: personaSections.join("\n\n").slice(0, 4500),
-      debugNotes: debugNotes.join("; ")
+      debugNotes: debugNotes.join(" | ")
     };
   }
 
@@ -735,7 +676,6 @@ export function setup(ctx) {
     const targetRoomKey = activeRoomKey;
     const charName = detectCharacterNameFromHeader();
 
-    // 1) '/진단' 명령어 유지 (내부 구조 확인 및 자동 복사)
     if (/^\/(진단|diag|debug)$/i.test(trimmedPrompt)) {
       isRequesting = true;
       try {
@@ -757,7 +697,6 @@ export function setup(ctx) {
       return;
     }
 
-    // 2) '/연동확인' 명령어 유지 (캐릭터·페르소나 프롬프트 연동 글자 수 확인)
     if (/^\/(연동확인|check)$/i.test(trimmedPrompt)) {
       isRequesting = true;
       try {
@@ -767,10 +706,10 @@ export function setup(ctx) {
 
         const { characterPromptText, personaPromptText, debugNotes } = await fetchSpindleCharacterAndPersona(charName, targetRoomKey);
         const statusMsg = [
-          `[Spindle 공식 API 연동 상태 — ${charName}]`,
+          `[Spindle API 연동 상태 — ${charName}]`,
           `- 캐릭터 프롬프트: ${characterPromptText ? `연동됨 (${characterPromptText.length}자)` : "미감지"}`,
           `- 유저 페르소나: ${personaPromptText ? `연동됨 (${personaPromptText.length}자)` : "미감지"}`,
-          debugNotes ? `- 참고: ${debugNotes}` : ""
+          debugNotes ? `- 상세 메시지: ${debugNotes}` : ""
         ].filter(Boolean).join("\n");
 
         ghostHistory.push({ role: "assistant", content: statusMsg });
@@ -949,9 +888,9 @@ export function setup(ctx) {
         <div>
           <div style="font-size:12px; color:#c4b5fd; font-weight:600; margin-bottom:5px;">
             ${escapeHtml(charName)} 방 연동 상태
-            ${hasAutoData ? "<span style='color:#34d399; font-weight:400;'>(Spindle 자동 연동됨)</span>" : "<span style='color:#fbbf24; font-weight:400;'>(권한 허용 필요)</span>"}
+            ${hasAutoData ? "<span style='color:#34d399; font-weight:400;'>(Spindle 자동 연동됨)</span>" : "<span style='color:#9ca3af; font-weight:400;'>(추가 메모 가능)</span>"}
           </div>
-          <textarea id="sgh-note-input" rows="3" placeholder="자동 연동 외에 추가로 참고시킬 설정이 있으면 입력하세요 (비워두어도 자동 연동됨)." style="
+          <textarea id="sgh-note-input" rows="3" placeholder="자동 연동 외에 추가로 참고시킬 설정이 있으면 입력하세요." style="
             width:100%; box-sizing:border-box; background:#121118; border:1px solid #374151;
             border-radius:10px; padding:9px 11px; color:#f3f4f6; font-size:12.5px; line-height:1.45;
             resize:vertical; outline:none; font-family:inherit;
