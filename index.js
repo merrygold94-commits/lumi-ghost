@@ -357,7 +357,6 @@ export function setup(ctx) {
     if (ghostBtn) {
       ghostBtn.style.background = isGhostActive ? "rgba(139, 92, 246, 0.28)" : "transparent";
       ghostBtn.style.border = isGhostActive ? "1px dashed #a78bfa" : "1px solid transparent";
-      ghostBtn.style.borderRadius = "8px";
     }
     if (cfgBtn) {
       cfgBtn.style.display = isGhostActive ? "inline-flex" : "none";
@@ -444,17 +443,12 @@ export function setup(ctx) {
     );
   }
 
-  // 태그 종류(<button>, <div>, <span> 등)에 상관없이 우측 상단 3개 SVG 아이콘의 맨 왼쪽 앞에 삽입
-  function injectTopGhostButtons() {
+  // 우측 상단 3개 아이콘의 맨 왼쪽 아이콘 좌표를 기준으로 바로 왼쪽에 fixed 배치
+  function positionTopGhostButtons() {
     attachSendInterceptor();
-    if (document.getElementById("spindle-ghost-toggle-btn")) {
-      syncGhostInputVisuals();
-      return;
-    }
 
-    // 화면 최상단(top 70px 이내) 우측 절반에 위치한 모든 14~28px 크기 SVG 아이콘 수집
     const topRightSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
-      if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
+      if (svg.closest("#spindle-ghost-top-dock")) return false;
       const r = svg.getBoundingClientRect();
       return (
         r.width >= 12 &&
@@ -467,112 +461,92 @@ export function setup(ctx) {
       );
     });
 
-    if (topRightSvgs.length < 2) return;
+    let dock = document.getElementById("spindle-ghost-top-dock");
 
-    // X좌표(왼쪽 -> 오른쪽) 정렬 후 우측 끝 3개 아이콘 그룹의 맨 왼쪽 SVG 선택
+    if (topRightSvgs.length < 2) {
+      if (dock) dock.style.display = "none";
+      return;
+    }
+
     topRightSvgs.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
     const groupSvgs = topRightSvgs.slice(-3);
     const firstSvg = groupSvgs[0];
-    const secondSvg = groupSvgs[1];
-
-    // 두 SVG의 공통 부모 컨테이너와, 그 직계 자식 중 firstSvg를 감싸는 항목 찾기
-    let container = firstSvg.parentElement;
-    while (container && !container.contains(secondSvg)) {
-      container = container.parentElement;
-    }
-    if (!container) return;
-
-    let anchorChild = firstSvg;
-    while (anchorChild.parentElement && anchorChild.parentElement !== container) {
-      anchorChild = anchorChild.parentElement;
-    }
-
+    const firstRect = firstSvg.getBoundingClientRect();
     const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
 
-    const ghostBtn = document.createElement("button");
-    ghostBtn.id = "spindle-ghost-toggle-btn";
-    ghostBtn.type = "button";
-    ghostBtn.title = "고스트 모드 전환";
-    ghostBtn.setAttribute(
+    if (!dock) {
+      dock = document.createElement("div");
+      dock.id = "spindle-ghost-top-dock";
+      dock.innerHTML = `
+        <button id="spindle-ghost-toggle-btn" type="button" title="고스트 모드 전환" style="
+          background: transparent; border: 1px solid transparent; border-radius: 8px;
+          width: 30px; height: 30px; padding: 0; display: inline-flex;
+          align-items: center; justify-content: center; cursor: pointer;
+        ">
+          <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+               fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 10h.01"/><path d="M15 10h.01"/>
+            <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"/>
+          </svg>
+        </button>
+        <button id="spindle-ghost-cfg-btn" type="button" title="고스트 모델 설정" style="
+          background: transparent; border: none; border-radius: 8px; color: #c4b5fd;
+          width: 26px; height: 30px; padding: 0; display: none;
+          align-items: center; justify-content: center; cursor: pointer;
+        ">
+          <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
+               fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+      `;
+      document.documentElement.appendChild(dock);
+
+      dock.querySelector("#spindle-ghost-toggle-btn").addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        isGhostActive = !isGhostActive;
+        syncGhostInputVisuals();
+        positionTopGhostButtons();
+      });
+
+      dock.querySelector("#spindle-ghost-cfg-btn").addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openGhostSettingsModal();
+      });
+    }
+
+    const dockWidth = isGhostActive ? 62 : 34;
+    const topCenter = firstRect.top + firstRect.height / 2 - 15;
+    const leftPos = Math.max(8, firstRect.left - dockWidth - 6);
+
+    dock.setAttribute(
       "style",
       [
-        "background: transparent",
-        "border: 1px solid transparent",
-        "border-radius: 8px",
-        `color: ${iconColor}`,
-        "width: 32px",
-        "height: 32px",
-        "padding: 0",
-        "margin-right: 2px",
-        "display: inline-flex",
-        "align-items: center",
-        "justify-content: center",
-        "cursor: pointer",
-        "flex-shrink: 0"
+        "position: fixed !important",
+        `top: ${Math.round(topCenter)}px !important`,
+        `left: ${Math.round(leftPos)}px !important`,
+        `color: ${iconColor} !important`,
+        "display: inline-flex !important",
+        "align-items: center !important",
+        "gap: 2px !important",
+        "z-index: 2147483640 !important",
+        "pointer-events: auto !important"
       ].join(";")
     );
-    ghostBtn.innerHTML = `
-      <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
-           fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M9 10h.01"/><path d="M15 10h.01"/>
-        <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"/>
-      </svg>
-    `;
 
-    const cfgBtn = document.createElement("button");
-    cfgBtn.id = "spindle-ghost-cfg-btn";
-    cfgBtn.type = "button";
-    cfgBtn.title = "고스트 모델 설정";
-    cfgBtn.setAttribute(
-      "style",
-      [
-        "background: transparent",
-        "border: none",
-        "border-radius: 8px",
-        "color: #c4b5fd",
-        "width: 28px",
-        "height: 32px",
-        "padding: 0",
-        "margin-right: 2px",
-        "display: none",
-        "align-items: center",
-        "justify-content: center",
-        "cursor: pointer",
-        "flex-shrink: 0"
-      ].join(";")
-    );
-    cfgBtn.innerHTML = `
-      <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
-           fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="3"/>
-        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-      </svg>
-    `;
-
-    ghostBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      isGhostActive = !isGhostActive;
-      syncGhostInputVisuals();
-    });
-
-    cfgBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openGhostSettingsModal();
-    });
-
-    container.insertBefore(cfgBtn, anchorChild);
-    container.insertBefore(ghostBtn, cfgBtn);
     syncGhostInputVisuals();
   }
 
   let timer = null;
   const observer = new MutationObserver(() => {
     clearTimeout(timer);
-    timer = setTimeout(injectTopGhostButtons, 200);
+    timer = setTimeout(positionTopGhostButtons, 150);
   });
 
-  injectTopGhostButtons();
+  positionTopGhostButtons();
   observer.observe(document.body, { childList: true, subtree: true });
+  window.addEventListener("resize", positionTopGhostButtons);
 }
