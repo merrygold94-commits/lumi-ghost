@@ -1,5 +1,4 @@
 export function setup(ctx) {
-  // 이전 실행 인스턴스(타이머/리스너/UI)가 남아 있으면 완벽히 제거해 이중 충돌 방지
   if (typeof window.__spindleGhostCleanup === "function") {
     try {
       window.__spindleGhostCleanup();
@@ -71,10 +70,10 @@ export function setup(ctx) {
     return (
       r.width > 0 &&
       r.height > 0 &&
-      r.right > 5 &&
-      r.left < window.innerWidth - 5 &&
-      r.bottom > 5 &&
-      r.top < window.innerHeight - 5
+      r.right > 2 &&
+      r.left < window.innerWidth - 2 &&
+      r.bottom > 2 &&
+      r.top < window.innerHeight - 2
     );
   }
 
@@ -83,7 +82,7 @@ export function setup(ctx) {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
       if (!isElementInViewport(el)) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 100 && r.height > 0;
+      return r.width > 90 && r.height > 0;
     });
     return textareas[textareas.length - 1] || null;
   }
@@ -106,7 +105,6 @@ export function setup(ctx) {
         return r.top >= 4 && r.top <= 68 && r.left >= 36 && r.left <= window.innerWidth * 0.65;
       });
 
-      // 1순위: 모델명이 함께 표시되는 상단 채팅방 헤더 제목
       for (const el of topTexts) {
         const txt = (el.textContent || "").trim();
         if (isInvalidName(txt)) continue;
@@ -116,13 +114,11 @@ export function setup(ctx) {
         }
       }
 
-      // 2순위: document.title
       if (document.title) {
         const t = document.title.split(/[-|·]/)[0].trim();
         if (!isInvalidName(t)) return t;
       }
 
-      // 3순위: 상단 영역의 유효한 한글/영문 이름
       for (const el of topTexts) {
         const txt = (el.textContent || "").trim();
         if (!isInvalidName(txt) && /[가-힣a-zA-Z]/.test(txt)) {
@@ -324,8 +320,9 @@ export function setup(ctx) {
 
   function updateGhostPanelLayout() {
     let panel = document.getElementById("spindle-ghost-panel");
+    const hasChatInput = Boolean(getBottomTextarea());
 
-    if (!isGhostActive) {
+    if (!isGhostActive || !hasChatInput) {
       if (panel) panel.style.display = "none";
       return panel ? panel.querySelector("#spindle-ghost-thread") : null;
     }
@@ -757,6 +754,7 @@ export function setup(ctx) {
     if (!activeTextarea) {
       if (existingGhostBtn) existingGhostBtn.remove();
       if (existingCfgBtn) existingCfgBtn.remove();
+      updateGhostPanelLayout();
       return;
     }
 
@@ -780,13 +778,13 @@ export function setup(ctx) {
 
       const r = svg.getBoundingClientRect();
       return (
-        r.width >= 12 &&
-        r.width <= 32 &&
-        r.height >= 12 &&
-        r.height <= 32 &&
+        r.width >= 10 &&
+        r.width <= 34 &&
+        r.height >= 10 &&
+        r.height <= 34 &&
         r.top >= 0 &&
-        r.top <= 110 &&
-        r.left >= window.innerWidth * 0.45 &&
+        r.top <= 120 &&
+        r.left >= window.innerWidth * 0.4 &&
         r.right <= window.innerWidth
       );
     });
@@ -797,7 +795,7 @@ export function setup(ctx) {
     const rightmostY = topSvgs[topSvgs.length - 1].getBoundingClientRect().top;
 
     const sameRowSvgs = topSvgs.filter(
-      (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostY) <= 16
+      (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostY) <= 18
     );
     if (sameRowSvgs.length < 2) return;
 
@@ -806,7 +804,7 @@ export function setup(ctx) {
     let iconBox = firstSvg;
     while (iconBox.parentElement) {
       const pr = iconBox.parentElement.getBoundingClientRect();
-      if (pr.width > 0 && pr.width <= 56 && pr.height > 0 && pr.height <= 56) {
+      if (pr.width > 0 && pr.width <= 58 && pr.height > 0 && pr.height <= 58) {
         iconBox = iconBox.parentElement;
       } else {
         break;
@@ -814,11 +812,9 @@ export function setup(ctx) {
     }
 
     const parent = iconBox.parentElement;
-    if (!parent || parent.getBoundingClientRect().height > 90) return;
+    if (!parent || parent.getBoundingClientRect().height > 95) return;
 
     if (/배경화면|정규식|테마|확장/.test(parent.innerText || "")) return;
-
-    // 이미 부모 안에 버튼이 삽입되어 있다면 중복 생성 방지
     if (parent.querySelector("#spindle-ghost-toggle-btn")) return;
 
     const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
@@ -912,8 +908,36 @@ export function setup(ctx) {
     syncGhostUI();
   }
 
+  // SPA 라우트 전환 및 DOM 렌더링 변화 즉시 감지
+  let domTimer = null;
+  const scheduleCheck = () => {
+    clearTimeout(domTimer);
+    domTimer = setTimeout(ensureTopHeaderButtons, 180);
+  };
+
+  const observer = new MutationObserver(scheduleCheck);
+  if (document.body) {
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  const origPushState = history.pushState;
+  const origReplaceState = history.replaceState;
+  history.pushState = function (...args) {
+    const ret = origPushState.apply(this, args);
+    scheduleCheck();
+    return ret;
+  };
+  history.replaceState = function (...args) {
+    const ret = origReplaceState.apply(this, args);
+    scheduleCheck();
+    return ret;
+  };
+
+  window.addEventListener("popstate", scheduleCheck);
+  window.addEventListener("hashchange", scheduleCheck);
+
   ensureTopHeaderButtons();
-  const loopId = setInterval(ensureTopHeaderButtons, 900);
+  const loopId = setInterval(ensureTopHeaderButtons, 700);
 
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", updateGhostPanelLayout);
@@ -921,9 +945,15 @@ export function setup(ctx) {
   }
   window.addEventListener("resize", updateGhostPanelLayout);
 
-  // 다음 재시작/업데이트 시 기존 루프와 UI를 완전히 청소하는 클린업 함수 등록
   window.__spindleGhostCleanup = () => {
     clearInterval(loopId);
+    clearTimeout(domTimer);
+    observer.disconnect();
+    history.pushState = origPushState;
+    history.replaceState = origReplaceState;
+    window.removeEventListener("popstate", scheduleCheck);
+    window.removeEventListener("hashchange", scheduleCheck);
+
     interceptEvents.forEach((evtType) => {
       document.removeEventListener(evtType, onCaptureTouchOrClick, true);
     });
