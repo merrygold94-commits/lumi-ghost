@@ -53,7 +53,7 @@ export function setup(ctx) {
     return "";
   }
 
-  function isElementActuallyVisible(el) {
+  function isElementInViewport(el) {
     if (!el || !el.isConnected) return false;
     const st = window.getComputedStyle(el);
     if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) {
@@ -63,30 +63,18 @@ export function setup(ctx) {
     return (
       r.width > 0 &&
       r.height > 0 &&
-      r.right > 0 &&
-      r.left < window.innerWidth &&
-      r.bottom > 0 &&
-      r.top < window.innerHeight
+      r.right > 5 &&
+      r.left < window.innerWidth - 5 &&
+      r.bottom > 5 &&
+      r.top < window.innerHeight - 5
     );
   }
 
-  // 실제로 화면(뷰포트)에 서랍 메뉴가 열려 보일 때만 true 반환
-  function isDrawerActuallyVisible() {
-    const els = Array.from(document.querySelectorAll("button, span, div, h1, h2")).filter((el) => {
-      if (el.children.length > 0) return false;
-      const t = (el.textContent || "").trim();
-      if (t !== "확장 기능" && t !== "정규식" && t !== "배경화면") return false;
-      return isElementActuallyVisible(el);
-    });
-    return els.length >= 2;
-  }
-
   function getBottomTextarea() {
-    if (isDrawerActuallyVisible()) return null;
     const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
-      if (!isElementActuallyVisible(el)) return false;
+      if (!isElementInViewport(el)) return false;
       const r = el.getBoundingClientRect();
       return r.width > 100 && r.height > 0 && r.top > viewH * 0.35;
     });
@@ -98,7 +86,7 @@ export function setup(ctx) {
       const blacklisted = /^(자료|메뉴|설정|채팅|목록|검색|프로필|추론|프리셋|연결|탐색기|배경화면|정규식|분기|테마|확장|weaver|loom|lumiverse|openrouter|gemini|claude|gpt|gemma)$/i;
       const topTexts = Array.from(document.querySelectorAll("header *, nav *, div, span, h1, h2, h3, p")).filter((el) => {
         if (el.children.length > 0) return false;
-        if (!isElementActuallyVisible(el)) return false;
+        if (!isElementInViewport(el)) return false;
         const r = el.getBoundingClientRect();
         return r.top >= 4 && r.top <= 72 && r.left >= 36 && r.left <= window.innerWidth * 0.65;
       });
@@ -189,7 +177,7 @@ export function setup(ctx) {
       document.querySelectorAll("[class*='message' i], [data-message-id], article")
     ).filter((el) => {
       if (el.closest("#spindle-ghost-panel")) return false;
-      if (!isElementActuallyVisible(el)) return false;
+      if (!isElementInViewport(el)) return false;
       const r = el.getBoundingClientRect();
       return r.width > 80 && r.height > 20;
     });
@@ -762,7 +750,7 @@ export function setup(ctx) {
     if (existingGhostBtn) {
       const parentTxt = (existingGhostBtn.parentElement?.innerText || "").trim();
       const isInsideDrawerTabs = /배경화면|정규식|테마|확장/.test(parentTxt);
-      if (!isInsideDrawerTabs && isElementActuallyVisible(existingGhostBtn)) {
+      if (!isInsideDrawerTabs && isElementInViewport(existingGhostBtn)) {
         syncGhostUI();
         return;
       }
@@ -770,11 +758,12 @@ export function setup(ctx) {
       if (existingCfgBtn) existingCfgBtn.remove();
     }
 
+    // 채팅방 상단 헤더 우측의 아이콘들만 탐색 (서랍 탭 바 제외)
     const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
       if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
-      if (!isElementActuallyVisible(svg)) return false;
+      if (!isElementInViewport(svg)) return false;
 
-      // 텍스트 라벨("배경화면", "테마" 등)이 달린 서랍 탭 아이콘만 제외
+      // 아이콘 옆/아래에 글자("배경화면", "테마" 등)가 있는 서랍 탭 버튼 제외
       const btnParent = svg.closest("button, [role='button'], a");
       if (btnParent && (btnParent.innerText || "").trim().length > 0) return false;
 
@@ -815,6 +804,9 @@ export function setup(ctx) {
 
     const parent = iconBox.parentElement;
     if (!parent || parent.getBoundingClientRect().height > 90) return;
+
+    // 부모 컨테이너가 서랍 탭 바인지 한 번 더 검증
+    if (/배경화면|정규식|테마|확장/.test(parent.innerText || "")) return;
 
     const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
 
