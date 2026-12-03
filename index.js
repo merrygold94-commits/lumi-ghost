@@ -105,36 +105,60 @@ export function setup(ctx) {
     return "상대 캐릭터";
   }
 
-  function findChatScrollContainer() {
-    const scrollContainers = Array.from(document.querySelectorAll("main, div")).filter((el) => {
+  // 실제 스크롤이 일어나는 메시지 리스트 컨테이너 탐색
+  function findActualMessageScroller() {
+    const candidates = Array.from(document.querySelectorAll("main, div")).filter((el) => {
       if (el.closest("#spindle-ghost-thread")) return false;
       const st = window.getComputedStyle(el);
       const r = el.getBoundingClientRect();
       return (
         (st.overflowY === "auto" || st.overflowY === "scroll") &&
         r.height > window.innerHeight * 0.35 &&
-        r.width > 200
+        r.width > 200 &&
+        el.scrollHeight > el.clientHeight + 20
       );
     });
-    return scrollContainers[0] || document.scrollingElement || document.body;
+
+    if (candidates.length > 0) {
+      // 가장 안쪽(깊이 위치한) 스크롤 컨테이너 우선
+      candidates.sort((a, b) => {
+        if (a.contains(b)) return 1;
+        if (b.contains(a)) return -1;
+        return b.scrollHeight - a.scrollHeight;
+      });
+      return candidates[0];
+    }
+
+    const fallback = Array.from(document.querySelectorAll("main, div")).find((el) => {
+      const st = window.getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return (st.overflowY === "auto" || st.overflowY === "scroll") && r.height > window.innerHeight * 0.35;
+    });
+    return fallback || document.scrollingElement || document.body;
   }
 
-  function scrollGhostToBottom() {
-    const scroller = findChatScrollContainer();
-    setTimeout(() => {
-      try {
-        scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
-      } catch (_) {
-        scroller.scrollTop = scroller.scrollHeight;
-      }
-    }, 60);
+  function scrollGhostBubbleIntoView(targetBubble) {
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        if (targetBubble && typeof targetBubble.scrollIntoView === "function") {
+          try {
+            targetBubble.scrollIntoView({ behavior: "smooth", block: "end" });
+            return;
+          } catch (_) {}
+        }
+        const scroller = findActualMessageScroller();
+        if (scroller && scroller.scrollHeight > scroller.clientHeight) {
+          scroller.scrollTop = scroller.scrollHeight;
+        }
+      }, 60);
+    });
   }
 
   function getOrCreateGhostThread() {
     let thread = document.getElementById("spindle-ghost-thread");
     if (thread) return thread;
 
-    const targetParent = findChatScrollContainer();
+    const targetParent = findActualMessageScroller();
 
     thread = document.createElement("div");
     thread.id = "spindle-ghost-thread";
@@ -200,7 +224,8 @@ export function setup(ctx) {
         "font-size: 13.5px",
         "line-height: 1.55",
         "box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28)",
-        "word-break: break-word"
+        "word-break: break-word",
+        "scroll-margin-bottom: 175px"
       ].join(";")
     );
 
@@ -243,7 +268,7 @@ export function setup(ctx) {
     }
 
     thread.appendChild(bubble);
-    scrollGhostToBottom();
+    scrollGhostBubbleIntoView(bubble);
     return bubble;
   }
 
@@ -313,7 +338,6 @@ export function setup(ctx) {
       appendGhostBubble("assistant", `⚠️ 네트워크 오류: ${err?.message || "연결 실패"}`);
     } finally {
       isRequesting = false;
-      scrollGhostToBottom();
     }
   }
 
