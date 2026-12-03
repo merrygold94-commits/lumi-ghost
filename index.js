@@ -70,19 +70,19 @@ export function setup(ctx) {
     );
   }
 
-  // 서랍/모달/오버레이가 열려서 채팅 화면이 가려진 상태인지 판별
-  function isDrawerOrOverlayOpen() {
-    const drawerKeywords = ["배경화면", "정규식", "확장 기능", "Search extensions", "EXTENSION SETTINGS"];
-    const bodyText = document.body.innerText || "";
-    let hitCount = 0;
-    for (const kw of drawerKeywords) {
-      if (bodyText.includes(kw)) hitCount++;
-    }
-    return hitCount >= 2;
+  // 실제로 화면(뷰포트)에 서랍 메뉴가 열려 보일 때만 true 반환
+  function isDrawerActuallyVisible() {
+    const els = Array.from(document.querySelectorAll("button, span, div, h1, h2")).filter((el) => {
+      if (el.children.length > 0) return false;
+      const t = (el.textContent || "").trim();
+      if (t !== "확장 기능" && t !== "정규식" && t !== "배경화면") return false;
+      return isElementActuallyVisible(el);
+    });
+    return els.length >= 2;
   }
 
   function getBottomTextarea() {
-    if (isDrawerOrOverlayOpen()) return null;
+    if (isDrawerActuallyVisible()) return null;
     const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
@@ -752,7 +752,6 @@ export function setup(ctx) {
     const existingGhostBtn = document.getElementById("spindle-ghost-toggle-btn");
     const existingCfgBtn = document.getElementById("spindle-ghost-cfg-btn");
 
-    // 채팅 입력창이 없거나 서랍/확장 메뉴가 열린 상태면 버튼 제거
     if (!activeTextarea) {
       if (existingGhostBtn) existingGhostBtn.remove();
       if (existingCfgBtn) existingCfgBtn.remove();
@@ -760,7 +759,6 @@ export function setup(ctx) {
       return;
     }
 
-    // 기존 버튼이 화면 밖에 있거나 서랍 탭 바 안에 잘못 들어갔으면 제거 후 재삽입
     if (existingGhostBtn) {
       const parentTxt = (existingGhostBtn.parentElement?.innerText || "").trim();
       const isInsideDrawerTabs = /배경화면|정규식|테마|확장/.test(parentTxt);
@@ -772,24 +770,23 @@ export function setup(ctx) {
       if (existingCfgBtn) existingCfgBtn.remove();
     }
 
-    // 채팅방 우측 상단(화면 오른쪽 끝 영역)의 작은 아이콘만 탐색 (서랍 탭 바 제외)
     const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
       if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
       if (!isElementActuallyVisible(svg)) return false;
 
-      // 아이콘 아래에 텍스트 라벨("배경화면", "테마" 등)이 있는 서랍 탭 버튼 제외
+      // 텍스트 라벨("배경화면", "테마" 등)이 달린 서랍 탭 아이콘만 제외
       const btnParent = svg.closest("button, [role='button'], a");
       if (btnParent && (btnParent.innerText || "").trim().length > 0) return false;
 
       const r = svg.getBoundingClientRect();
       return (
         r.width >= 12 &&
-        r.width <= 28 &&
+        r.width <= 32 &&
         r.height >= 12 &&
-        r.height <= 28 &&
-        r.top >= 4 &&
-        r.top <= 72 &&
-        r.left >= window.innerWidth * 0.55 &&
+        r.height <= 32 &&
+        r.top >= 0 &&
+        r.top <= 110 &&
+        r.left >= window.innerWidth * 0.45 &&
         r.right <= window.innerWidth
       );
     });
@@ -797,23 +794,19 @@ export function setup(ctx) {
     if (topSvgs.length < 2) return;
 
     topSvgs.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    const rightmostSvg = topSvgs[topSvgs.length - 1];
-    const rightmostR = rightmostSvg.getBoundingClientRect();
-
-    // 맨 오른쪽 아이콘이 화면 우측 끝 근처에 있어야 채팅방 헤더로 인정
-    if (rightmostR.right < window.innerWidth - 65) return;
+    const rightmostY = topSvgs[topSvgs.length - 1].getBoundingClientRect().top;
 
     const sameRowSvgs = topSvgs.filter(
-      (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostR.top) <= 14
+      (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostY) <= 16
     );
-    if (sameRowSvgs.length < 2 || sameRowSvgs.length > 5) return;
+    if (sameRowSvgs.length < 2) return;
 
     const firstSvg = sameRowSvgs[0];
 
     let iconBox = firstSvg;
     while (iconBox.parentElement) {
       const pr = iconBox.parentElement.getBoundingClientRect();
-      if (pr.width > 0 && pr.width <= 52 && pr.height > 0 && pr.height <= 52) {
+      if (pr.width > 0 && pr.width <= 56 && pr.height > 0 && pr.height <= 56) {
         iconBox = iconBox.parentElement;
       } else {
         break;
@@ -821,7 +814,7 @@ export function setup(ctx) {
     }
 
     const parent = iconBox.parentElement;
-    if (!parent || parent.getBoundingClientRect().height > 80) return;
+    if (!parent || parent.getBoundingClientRect().height > 90) return;
 
     const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
 
