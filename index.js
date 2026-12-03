@@ -2,7 +2,7 @@ export function setup(ctx) {
   const GHOST_CFG_KEY = "spindle_ghost_mode_cfg_v1";
 
   const DEFAULT_CFG = {
-    model: "openrouter/free",
+    model: "google/gemma-4-26b-a4b-it",
     customApiKey: ""
   };
 
@@ -16,7 +16,7 @@ export function setup(ctx) {
       const raw = JSON.parse(localStorage.getItem(GHOST_CFG_KEY) || "null");
       const merged = { ...DEFAULT_CFG, ...(raw || {}) };
       if (merged.model === "google/gemma-3-27b-it:free") {
-        merged.model = "openrouter/free";
+        merged.model = "google/gemma-4-26b-a4b-it";
       }
       return merged;
     } catch (_) {
@@ -59,24 +59,37 @@ export function setup(ctx) {
     return textareas[textareas.length - 1] || null;
   }
 
+  // 화자(유저 vs 상대 캐릭터)를 구분해 최근 대화 내역 수집
   function collectRecentChatContext(maxMessages = 14) {
     const messages = [];
+    const screenMidX = window.innerWidth / 2;
+
     const blocks = Array.from(
       document.querySelectorAll("[class*='message' i], [data-message-id], article")
     ).filter((el) => {
       if (el.closest("#spindle-ghost-thread")) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 120 && r.height > 20;
+      return r.width > 80 && r.height > 20;
     });
 
     const seenTexts = new Set();
     for (const el of blocks) {
       const clone = el.cloneNode(true);
-      clone.querySelectorAll("button, nav, style, script, details").forEach((n) => n.remove());
+      clone.querySelectorAll("button, nav, style, script").forEach((n) => n.remove());
       const txt = (clone.innerText || "").trim();
       if (!txt || txt.length < 4 || seenTexts.has(txt)) continue;
       seenTexts.add(txt);
-      messages.push(txt);
+
+      const r = el.getBoundingClientRect();
+      const centerX = r.left + r.width / 2;
+      const isNarrowRightBubble = r.width < window.innerWidth * 0.78 && centerX > screenMidX + 18;
+      const hasUserAttr =
+        /user|human|self|mine|right/i.test(el.className || "") ||
+        el.getAttribute("data-role") === "user" ||
+        el.getAttribute("data-is-user") === "true";
+
+      const speakerTag = isNarrowRightBubble || hasUserAttr ? "[유저(플레이어) 발화]" : "[상대 캐릭터(AI) 발화]";
+      messages.push(`${speakerTag}\n${txt}`);
     }
 
     return messages.slice(-maxMessages).join("\n\n---\n\n");
@@ -89,7 +102,7 @@ export function setup(ctx) {
         if (t && t.length <= 20 && !/lumiverse/i.test(t)) return t;
       }
     } catch (_) {}
-    return "캐릭터";
+    return "상대 캐릭터";
   }
 
   function findChatScrollContainer() {
@@ -258,9 +271,11 @@ export function setup(ctx) {
 
     const systemInstruction = [
       `당신은 현재 진행 중인 롤플레이 채팅을 밖에서 함께 지켜보는 '고스트 어시스턴트'입니다.`,
-      `현재 상대 캐릭터 이름: ${charName}`,
-      `아래 제공되는 [최근 대화 내역]을 참고하여 사용자의 질문(캐릭터의 현재 심리, 특정 행동의 이유, 공략 팁, 향후 전개 방향 등)에 대해 메타 시점에서 명확하고 흥미롭게 분석해 답변해 주세요.`,
-      `주의: 캐릭터로 빙의해 대사를 치지 말고, 관찰자/조언자 톤의 한국어로 답변하세요.`,
+      `[역할 구분 핵심 규칙 — 절대 혼동 금지]`,
+      `1. 지금 당신에게 질문하는 사람(사용자)은 '[유저(플레이어) 발화]'를 직접 조종하는 플레이어입니다.`,
+      `2. '[상대 캐릭터(AI) 발화]'는 AI가 연기하는 상대방 캐릭터(${charName})의 서술입니다. 상대 캐릭터의 지문이나 상태창에 여러 인물이 언급되더라도, 플레이어가 조종하는 주인공(유저)과 상대 AI 캐릭터를 절대 뒤바꾸지 마세요.`,
+      `3. 아래 제공되는 [최근 대화 내역]의 화자 태그와 대사·상태창을 정확히 읽고, 사용자의 질문(상대 캐릭터의 현재 심리, 행동 이유, 공략 팁, 다음 인풋 추천 등)에 대해 메타 시점에서 명확하게 답변해 주세요.`,
+      `4. 캐릭터로 빙의해 대사를 치지 말고, 관찰자/조언자 톤의 한국어로 답변하세요.`,
       `\n[최근 대화 내역]\n${recentChat || "(아직 대화 내역이 없습니다)"}`
     ].join("\n");
 
@@ -274,7 +289,7 @@ export function setup(ctx) {
           "X-Title": "Lumiverse Ghost Mode"
         },
         body: JSON.stringify({
-          model: cfg.model || "openrouter/free",
+          model: cfg.model || "google/gemma-4-26b-a4b-it",
           messages: [
             { role: "system", content: systemInstruction },
             ...ghostHistory.slice(-8)
@@ -345,20 +360,20 @@ export function setup(ctx) {
 
         <div>
           <div style="font-size:12px; color:#c4b5fd; font-weight:600; margin-bottom:6px;">사용할 OpenRouter 모델 ID</div>
-          <input id="sgh-model-input" type="text" value="${cfg.model}" placeholder="예: openrouter/free" style="
+          <input id="sgh-model-input" type="text" value="${cfg.model}" placeholder="예: google/gemma-4-26b-a4b-it" style="
             width:100%; box-sizing:border-box; background:#121118; border:1px solid #374151;
             border-radius:10px; padding:10px 12px; color:#fff; font-size:13px; outline:none;
           " />
           <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">
-            <button type="button" class="sgh-preset-model" data-m="openrouter/free" style="
+            <button type="button" class="sgh-preset-model" data-m="google/gemma-4-26b-a4b-it" style="
               background:#262436; border:1px solid #3f3d56; border-radius:7px; color:#6ee7b7; font-size:11px; padding:4px 8px; cursor:pointer;
+            ">gemma-4-26b (초저가·추천)</button>
+            <button type="button" class="sgh-preset-model" data-m="google/gemma-4-31b-it" style="
+              background:#262436; border:1px solid #3f3d56; border-radius:7px; color:#ddd6fe; font-size:11px; padding:4px 8px; cursor:pointer;
+            ">gemma-4-31b (고성능)</button>
+            <button type="button" class="sgh-preset-model" data-m="openrouter/free" style="
+              background:#262436; border:1px solid #3f3d56; border-radius:7px; color:#ddd6fe; font-size:11px; padding:4px 8px; cursor:pointer;
             ">openrouter/free (무료)</button>
-            <button type="button" class="sgh-preset-model" data-m="google/gemini-2.5-flash" style="
-              background:#262436; border:1px solid #3f3d56; border-radius:7px; color:#ddd6fe; font-size:11px; padding:4px 8px; cursor:pointer;
-            ">gemini-2.5-flash (초저가)</button>
-            <button type="button" class="sgh-preset-model" data-m="google/gemma-3-27b-it" style="
-              background:#262436; border:1px solid #3f3d56; border-radius:7px; color:#ddd6fe; font-size:11px; padding:4px 8px; cursor:pointer;
-            ">gemma-3-27b-it</button>
           </div>
         </div>
 
@@ -394,7 +409,7 @@ export function setup(ctx) {
     modal.querySelector("#sgh-cfg-save").addEventListener("click", (e) => {
       e.stopPropagation();
       saveCfg({
-        model: modelInput.value.trim() || "openrouter/free",
+        model: modelInput.value.trim() || "google/gemma-4-26b-a4b-it",
         customApiKey: keyInput.value.trim()
       });
       modal.remove();
