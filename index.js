@@ -52,27 +52,35 @@ export function setup(ctx) {
   }
 
   function getBottomTextarea() {
+    const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
+      if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 120 && r.height > 0 && r.top > window.innerHeight * 0.4;
+      return r.width > 100 && r.height > 0 && r.top > viewH * 0.35;
     });
     return textareas[textareas.length - 1] || null;
   }
 
-  // 하단 툴바+입력창 전체 높이 측정 (패널이 입력창을 가리지 않도록 위치 자동 계산)
-  function getBottomDockHeight() {
+  // 모바일 키보드 유무와 상관없이 입력창 바로 위 위치를 정확히 계산
+  function getPanelBottomPx() {
+    const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const textarea = getBottomTextarea();
-    if (!textarea) return 118;
+    if (!textarea) return 115;
 
-    let box = textarea.parentElement;
-    for (let i = 0; i < 4 && box; i++) {
-      const r = box.getBoundingClientRect();
-      if (r.height >= 75 && r.height <= 220 && r.bottom >= window.innerHeight - 10) {
-        return Math.round(window.innerHeight - r.top + 6);
+    const tRect = textarea.getBoundingClientRect();
+    let dockTop = tRect.top;
+    let parent = textarea.parentElement;
+
+    for (let i = 0; i < 4 && parent; i++) {
+      const pr = parent.getBoundingClientRect();
+      if (pr.height >= 60 && pr.height <= 230 && pr.top <= dockTop) {
+        dockTop = pr.top;
       }
-      box = box.parentElement;
+      parent = parent.parentElement;
     }
-    return Math.max(105, Math.round(window.innerHeight - textarea.getBoundingClientRect().top + 52));
+
+    const bottomFromViewport = Math.max(70, Math.round(viewH - dockTop + 8));
+    return Math.min(bottomFromViewport, Math.round(viewH * 0.55));
   }
 
   function collectRecentChatContext(maxMessages = 14) {
@@ -120,10 +128,15 @@ export function setup(ctx) {
     return "상대 캐릭터";
   }
 
-  // 본편 스크롤과 100% 분리된 독립 오버레이 패널 생성/갱신
-  function getOrCreateGhostPanel() {
+  function updateGhostPanelLayout() {
     let panel = document.getElementById("spindle-ghost-panel");
-    const bottomOffset = getBottomDockHeight();
+    const hasChatInput = Boolean(getBottomTextarea());
+    const showPanel = hasChatInput && isGhostActive && ghostHistory.length > 0;
+
+    if (!showPanel) {
+      if (panel) panel.style.display = "none";
+      return panel ? panel.querySelector("#spindle-ghost-thread") : null;
+    }
 
     if (!panel) {
       panel = document.createElement("div");
@@ -145,7 +158,7 @@ export function setup(ctx) {
             ">대화 비우기</button>
             <button type="button" id="sgh-panel-hide" style="
               background: transparent; border: none; color: #d1d5db; font-size: 14px; cursor: pointer; padding: 0 4px;
-            " title="고스트 모드 닫기">✕</button>
+            " title="고스트 모드 끄기">✕</button>
           </div>
         </div>
         <div id="spindle-ghost-thread" style="
@@ -167,16 +180,20 @@ export function setup(ctx) {
         ghostHistory = [];
         const thread = panel.querySelector("#spindle-ghost-thread");
         if (thread) thread.innerHTML = "";
+        updateGhostPanelLayout();
       });
 
       panel.querySelector("#sgh-panel-hide").addEventListener("click", (e) => {
         e.stopPropagation();
         isGhostActive = false;
-        syncGhostInputVisuals();
+        syncGhostUI();
       });
     }
 
-    const showPanel = isGhostActive && ghostHistory.length > 0;
+    const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    const bottomOffset = getPanelBottomPx();
+    const maxH = Math.max(150, Math.min(Math.round(viewH * 0.46), viewH - bottomOffset - 68));
+
     panel.setAttribute(
       "style",
       [
@@ -186,13 +203,13 @@ export function setup(ctx) {
         `bottom: ${bottomOffset}px !important`,
         "max-width: 740px !important",
         "margin: 0 auto !important",
-        "max-height: 48vh !important",
-        "background: rgba(16, 15, 25, 0.95) !important",
+        `max-height: ${maxH}px !important`,
+        "background: rgba(16, 15, 25, 0.96) !important",
         "backdrop-filter: blur(12px) !important",
         "border: 1.5px dashed rgba(167, 139, 250, 0.65) !important",
         "border-radius: 16px !important",
         "box-shadow: 0 12px 34px rgba(0, 0, 0, 0.65) !important",
-        `display: ${showPanel ? "flex" : "none"} !important`,
+        "display: flex !important",
         "flex-direction: column !important",
         "overflow: hidden !important",
         "z-index: 2147483635 !important",
@@ -227,7 +244,9 @@ export function setup(ctx) {
   }
 
   function appendGhostBubble(role, text, isTemp = false) {
-    const thread = getOrCreateGhostPanel();
+    const thread = updateGhostPanelLayout();
+    if (!thread) return null;
+
     const bubble = document.createElement("div");
     if (isTemp) bubble.id = "spindle-ghost-loading";
 
@@ -286,7 +305,6 @@ export function setup(ctx) {
     const apiKey = findOpenRouterApiKey();
     if (!apiKey) {
       ghostHistory.push({ role: "assistant", content: "API 키 오류" });
-      getOrCreateGhostPanel();
       appendGhostBubble(
         "assistant",
         "⚠️ OpenRouter API 키를 찾지 못했습니다. 상단 유령 버튼 옆 [⚙️] 아이콘을 눌러 API 키를 한 번 입력해 주세요."
@@ -296,7 +314,6 @@ export function setup(ctx) {
 
     isRequesting = true;
     ghostHistory.push({ role: "user", content: userPrompt });
-    getOrCreateGhostPanel();
     appendGhostBubble("user", userPrompt);
 
     const loadingEl = appendGhostBubble("assistant", "분석 중...", true);
@@ -456,7 +473,7 @@ export function setup(ctx) {
     });
   }
 
-  function syncGhostInputVisuals() {
+  function syncGhostUI() {
     const textarea = getBottomTextarea();
     const ghostBtn = document.getElementById("spindle-ghost-toggle-btn");
     const cfgBtn = document.getElementById("spindle-ghost-cfg-btn");
@@ -476,13 +493,15 @@ export function setup(ctx) {
         if (!textarea.dataset.origPlaceholder) {
           textarea.dataset.origPlaceholder = textarea.placeholder || "메시지 입력...";
         }
-        textarea.placeholder = "👻";
+        if (textarea.placeholder !== "👻") {
+          textarea.placeholder = "👻";
+        }
         if (wrapper) {
           wrapper.style.outline = "1.5px dashed #a78bfa";
           wrapper.style.backgroundColor = "rgba(139, 92, 246, 0.08)";
         }
       } else {
-        if (textarea.dataset.origPlaceholder) {
+        if (textarea.dataset.origPlaceholder && textarea.placeholder === "👻") {
           textarea.placeholder = textarea.dataset.origPlaceholder;
         }
         if (wrapper) {
@@ -492,14 +511,24 @@ export function setup(ctx) {
       }
     }
 
-    if (ghostHistory.length > 0 || document.getElementById("spindle-ghost-panel")) {
-      getOrCreateGhostPanel();
-    }
+    updateGhostPanelLayout();
   }
 
+  // 입력창 우측의 전송 버튼을 DOM 구조+좌표 이중 판별하여 본편 전송 100% 차단
   function attachSendInterceptor() {
     if (document.body.dataset.spindleGhostIntercepted === "1") return;
     document.body.dataset.spindleGhostIntercepted = "1";
+
+    const clearTextareaValue = (textarea) => {
+      const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value");
+      if (proto && proto.set) {
+        proto.set.call(textarea, "");
+      } else {
+        textarea.value = "";
+      }
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      textarea.dispatchEvent(new Event("change", { bubbles: true }));
+    };
 
     const executeGhostSubmit = (e) => {
       if (!isGhostActive) return false;
@@ -516,24 +545,21 @@ export function setup(ctx) {
       if (!val) return true;
 
       const now = Date.now();
-      if (now - lastInterceptAt < 400) return true;
+      if (now - lastInterceptAt < 450) {
+        clearTextareaValue(textarea);
+        return true;
+      }
       lastInterceptAt = now;
 
-      const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value");
-      if (proto && proto.set) {
-        proto.set.call(textarea, "");
-      } else {
-        textarea.value = "";
-      }
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-      textarea.dispatchEvent(new Event("change", { bubbles: true }));
-
+      clearTextareaValue(textarea);
       sendGhostMessage(val);
       return true;
     };
 
     const isSendButtonTarget = (target) => {
       if (!target) return false;
+      if (target.closest("#spindle-ghost-panel") || target.closest("#spindle-ghost-top-group")) return false;
+
       const textarea = getBottomTextarea();
       if (!textarea) return false;
       const tRect = textarea.getBoundingClientRect();
@@ -542,12 +568,13 @@ export function setup(ctx) {
       if (!btn) return false;
       const bRect = btn.getBoundingClientRect();
 
-      const sameRow = Math.abs(bRect.top + bRect.height / 2 - (tRect.top + tRect.height / 2)) < 45;
-      const onRightSide = bRect.left >= tRect.right - 15;
-      return sameRow && onRightSide;
+      // 입력창 오른쪽 끝 영역(화면 우측 25% 이내)에 있는 하단 버튼
+      const isBottomArea = bRect.top >= tRect.top - 20 && bRect.bottom <= tRect.bottom + 25;
+      const isRightSendArea = bRect.left >= Math.min(tRect.right - 20, window.innerWidth * 0.75);
+      return isBottomArea && isRightSendArea;
     };
 
-    ["pointerdown", "touchstart", "touchend", "click"].forEach((evtType) => {
+    ["pointerdown", "touchstart", "touchend", "mousedown", "click"].forEach((evtType) => {
       document.addEventListener(
         evtType,
         (e) => {
@@ -570,15 +597,17 @@ export function setup(ctx) {
     );
   }
 
-  function injectIntoTopHeader() {
+  // 상단 헤더가 리렌더링되어 아이콘이 사라져도 즉시 재삽입
+  function ensureTopHeaderButtons() {
     attachSendInterceptor();
-    if (document.getElementById("spindle-ghost-toggle-btn")) {
-      syncGhostInputVisuals();
-      return;
-    }
 
     const hasChatInput = Boolean(getBottomTextarea());
     if (!hasChatInput) return;
+
+    if (document.getElementById("spindle-ghost-toggle-btn")) {
+      syncGhostUI();
+      return;
+    }
 
     const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
       if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
@@ -687,7 +716,7 @@ export function setup(ctx) {
       e.preventDefault();
       e.stopPropagation();
       isGhostActive = !isGhostActive;
-      syncGhostInputVisuals();
+      syncGhostUI();
     });
 
     cfgBtn.addEventListener("click", (e) => {
@@ -698,20 +727,16 @@ export function setup(ctx) {
 
     parent.insertBefore(cfgBtn, iconBox);
     parent.insertBefore(ghostBtn, cfgBtn);
-    syncGhostInputVisuals();
+    syncGhostUI();
   }
 
-  let timer = null;
-  const observer = new MutationObserver(() => {
-    clearTimeout(timer);
-    timer = setTimeout(injectIntoTopHeader, 200);
-  });
+  ensureTopHeaderButtons();
+  // 무거운 전체 DOM 감시 대신 900ms 간격으로 가볍게 상태 동기화
+  setInterval(ensureTopHeaderButtons, 900);
 
-  injectIntoTopHeader();
-  observer.observe(document.body, { childList: true, subtree: true });
-  window.addEventListener("resize", () => {
-    if (document.getElementById("spindle-ghost-panel")) {
-      getOrCreateGhostPanel();
-    }
-  });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", updateGhostPanelLayout);
+    window.visualViewport.addEventListener("scroll", updateGhostPanelLayout);
+  }
+  window.addEventListener("resize", updateGhostPanelLayout);
 }
