@@ -8,6 +8,7 @@ export function setup(ctx) {
   const GHOST_CFG_KEY = "spindle_ghost_mode_cfg_v1";
   const GHOST_HIST_PREFIX = "spindle_ghost_hist_v1_";
   const GHOST_NOTE_PREFIX = "spindle_ghost_note_v1_";
+  const GHOST_CAPTURED_SYS_PREFIX = "spindle_ghost_sys_v1_";
 
   const DEFAULT_CFG = {
     model: "google/gemma-4-26b-a4b-it",
@@ -44,6 +45,10 @@ export function setup(ctx) {
     return (roomKey || getCurrentRoomKey()).replace(GHOST_HIST_PREFIX, GHOST_NOTE_PREFIX);
   }
 
+  function getRoomCapturedSysKey(roomKey) {
+    return (roomKey || getCurrentRoomKey()).replace(GHOST_HIST_PREFIX, GHOST_CAPTURED_SYS_PREFIX);
+  }
+
   function loadRoomNote(roomKey) {
     try {
       return localStorage.getItem(getRoomNoteKey(roomKey)) || "";
@@ -55,6 +60,24 @@ export function setup(ctx) {
   function saveRoomNote(roomKey, noteText) {
     try {
       localStorage.setItem(getRoomNoteKey(roomKey), (noteText || "").trim());
+    } catch (_) {}
+  }
+
+  function loadCapturedSystemPrompt(roomKey) {
+    try {
+      return localStorage.getItem(getRoomCapturedSysKey(roomKey)) || "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function saveCapturedSystemPrompt(roomKey, sysText) {
+    if (!roomKey || !sysText || sysText.length < 15) return;
+    try {
+      const prev = loadCapturedSystemPrompt(roomKey);
+      if (prev && prev.includes(sysText.slice(0, 100))) return;
+      const combined = prev ? `${prev}\n\n${sysText}` : sysText;
+      localStorage.setItem(getRoomCapturedSysKey(roomKey), combined.slice(0, 14000));
     } catch (_) {}
   }
 
@@ -163,8 +186,113 @@ export function setup(ctx) {
     return true;
   }
 
-  // 캐릭터 프롬프트 & 페르소나 설정 추출 (요약 제외)
-  function extractCharacterAndPersonaInfo(charName) {
+  // API 응답에서 캐릭터/페르소나 필드를 뽑아내는 공통 추출기 (요약 제외)
+  function extractPromptFieldsFromPayload(dataObj, charName) {
+    const found = [];
+    const seen = new Set();
+
+    const walk = (node, depth = 0, parentKey = "") => {
+      if (!node || typeof node !== "object" || depth > 5) return;
+      if (Array.isArray(node)) {
+        for (let i = 0; i < Math.min(node.length, 50); i++) {
+          walk(node[i], depth + 1, parentKey);
+        }
+        return;
+      }
+
+      const objName = (node.name || node.title || node.char_name || node.characterName || "").toString().trim();
+      const isMatchingChar = charName && charName !== "현재 채팅방" && objName === charName;
+
+      for (const [k, v] of Object.entries(node)) {
+        const lk = k.toLowerCase();
+        if (/summary|summarize|memory|memories|messages|history|logs|embedding|avatar|image|thumbnail/i.test(lk)) {
+          continue;
+        }
+        if (typeof v === "string") {
+          const clean = v.trim();
+          if (clean.length < 10 || clean.length > 8000) continue;
+          if (/api|key|token|model|url|endpoint|theme|css|html|id|uuid|date|time|version/i.test(lk)) continue;
+
+          if (
+            isMatchingChar ||
+            /persona|user_prompt|user_description|user_info|player_profile|user_persona|system_prompt|char_persona|character_prompt|personality|scenario|world_info|description|char_setting|character_info|prompt|background|appearance|traits/i.test(lk) ||
+            /persona|character|char/i.test(parentKey)
+          ) {
+            const label = objName ? `${objName} - ${k}` : k;
+            const sig = `${label}:${clean.slice(0, 80)}`;
+            if (!seen.has(sig)) {
+              seen.add(sig);
+              found.push(`[${label}]\n${clean}`);
+            }
+          }
+        } else if (v && typeof v === "object") {
+          walk(v, depth + 1, lk);
+        }
+      }
+    };
+
+    walk(dataObj, 0, "");
+    return found.join("\n\n");
+  }
+
+  // 방 진입 시 서버에서 내려받는 캐릭터/페르소나 GET 응답 + LLM 요청 모두 자동 포착
+  const origFetch = window.fetch;
+  window.fetch = async function (...args) {
+    const [resource, config] = args;
+    const url = typeof resource === "string" ? resource : resource?.url || "";
+    const isGhostReq = Boolean(config?.headers?.["X-Spindle-Ghost"]);
+
+    try {
+      if (!isGhostReq && config && typeof config.body === "string") {
+        if (/chat\/completions|generateContent|messages|openrouter|generativelanguage|anthropic|openai/i.test(url)) {
+          const payload = JSON.parse(config.body);
+          const sysParts = [];
+          if (Array.isArray(payload.messages)) {
+            for (const m of payload.messages) {
+              if (m && (m.role === "system" || m.role === "developer") && typeof m.content === "string") {
+                sysParts.push(m.content);
+              }
+            }
+          }
+          if (typeof payload.system === "string") sysParts.push(payload.system);
+          if (Array.isArray(payload.systemInstruction?.parts)) {
+            for (const p of payload.systemInstruction.parts) {
+              if (typeof p?.text === "string") sysParts.push(p.text);
+            }
+          }
+          if (sysParts.length > 0) {
+            saveCapturedSystemPrompt(getCurrentRoomKey(), sysParts.join("\n\n"));
+          }
+        }
+      }
+    } catch (_) {}
+
+    const response = await origFetch.apply(this, args);
+
+    try {
+      if (!isGhostReq && response && response.ok) {
+        const ct = response.headers?.get("content-type") || "";
+        if (ct.includes("application/json")) {
+          response
+            .clone()
+            .json()
+            .then((jsonData) => {
+              const charName = detectCharacterNameFromHeader();
+              const extracted = extractPromptFieldsFromPayload(jsonData, charName);
+              if (extracted) {
+                saveCapturedSystemPrompt(getCurrentRoomKey(), extracted);
+              }
+            })
+            .catch(() => {});
+        }
+      }
+    } catch (_) {}
+
+    return response;
+  };
+
+  // IndexedDB + Storage + API 포착본을 모두 통합해 캐릭터 프롬프트 & 페르소나 추출 (요약 제외)
+  async function extractCharacterAndPersonaInfo(charName, roomKey) {
     const charChunks = [];
     const personaChunks = [];
     const seen = new Set();
@@ -172,8 +300,8 @@ export function setup(ctx) {
     const pushUnique = (targetArr, label, val) => {
       if (typeof val !== "string") return;
       const clean = val.trim();
-      if (clean.length < 6 || clean.length > 6000) return;
-      const sig = `${label}:${clean.slice(0, 80)}`;
+      if (clean.length < 8 || clean.length > 8000) return;
+      const sig = `${label}:${clean.slice(0, 90)}`;
       if (seen.has(sig)) return;
       seen.add(sig);
       targetArr.push(`[${label}]\n${clean}`);
@@ -183,30 +311,35 @@ export function setup(ctx) {
       if (!obj || typeof obj !== "object" || depth > 5) return;
 
       if (Array.isArray(obj)) {
-        for (let i = 0; i < Math.min(obj.length, 40); i++) {
+        for (let i = 0; i < Math.min(obj.length, 60); i++) {
           inspectObject(obj[i], depth + 1, parentKey);
         }
         return;
       }
 
-      // 현재 캐릭터 이름과 매칭되거나 활성화된 객체 우선 확인
-      const objName = (obj.name || obj.title || obj.char_name || "").toString().trim();
+      const objName = (obj.name || obj.title || obj.char_name || obj.characterName || "").toString().trim();
       const isMatchingChar = charName && charName !== "현재 채팅방" && objName === charName;
+      const isActivePersona =
+        (/persona/i.test(parentKey) || obj.type === "persona" || obj.isPersona === true) &&
+        (obj.isActive === true || obj.active === true || obj.selected === true || !("isActive" in obj));
 
       for (const [k, v] of Object.entries(obj)) {
         const lk = k.toLowerCase();
-        // 요약(summary/memory) 및 전체 채팅 메시지 배열은 제외
-        if (/summary|summarize|memory|memories|messages|history|logs|embedding/i.test(lk)) continue;
+        if (/summary|summarize|memory|memories|messages|history|logs|embedding|avatar|image|thumbnail/i.test(lk)) {
+          continue;
+        }
 
         if (typeof v === "string") {
           if (
-            /persona|user_prompt|user_description|user_info|player_profile|user_persona/i.test(lk) ||
-            (/persona/i.test(parentKey) && /description|prompt|content|text|bio|setting/i.test(lk))
+            isActivePersona ||
+            /persona|user_prompt|user_description|user_info|player_profile|user_persona|userbio/i.test(lk)
           ) {
-            pushUnique(personaChunks, k, v);
+            if (!/api|key|token|model|url|id|uuid|date|time|version/i.test(lk)) {
+              pushUnique(personaChunks, objName ? `페르소나(${objName}) - ${k}` : k, v);
+            }
           } else if (
             isMatchingChar ||
-            /system_prompt|char_persona|character_prompt|personality|scenario|world_info|first_mes|description|char_setting|character_info|prompt/i.test(lk)
+            /system_prompt|char_persona|character_prompt|personality|scenario|world_info|first_mes|description|char_setting|character_info|prompt|background|appearance|traits/i.test(lk)
           ) {
             if (!/api|key|token|model|url|endpoint|theme|css|html|id|uuid|date|time|version/i.test(lk)) {
               pushUnique(charChunks, objName ? `${objName} - ${k}` : k, v);
@@ -218,16 +351,23 @@ export function setup(ctx) {
       }
     };
 
-    // 1. Spindle ctx 객체 탐색
+    const manualNote = loadRoomNote(roomKey);
+    if (manualNote) {
+      pushUnique(charChunks, "사용자 지정 캐릭터·페르소나 설정", manualNote);
+    }
+
+    const capturedSys = loadCapturedSystemPrompt(roomKey);
+    if (capturedSys) {
+      pushUnique(charChunks, "루미버스 캐릭터·페르소나 데이터", capturedSys);
+    }
+
     try {
       if (ctx && typeof ctx === "object") {
         inspectObject(ctx, 0, "ctx");
       }
     } catch (_) {}
 
-    // 2. localStorage / sessionStorage에서 캐릭터·페르소나 키 탐색
-    const stores = [localStorage, sessionStorage];
-    for (const store of stores) {
+    for (const store of [localStorage, sessionStorage]) {
       try {
         for (let i = 0; i < store.length; i++) {
           const k = store.key(i);
@@ -237,8 +377,7 @@ export function setup(ctx) {
 
           if (raw.startsWith("{") || raw.startsWith("[")) {
             try {
-              const parsed = JSON.parse(raw);
-              inspectObject(parsed, 0, k.toLowerCase());
+              inspectObject(JSON.parse(raw), 0, k.toLowerCase());
             } catch (_) {}
           } else if (/persona/i.test(k)) {
             pushUnique(personaChunks, k, raw);
@@ -249,15 +388,57 @@ export function setup(ctx) {
       } catch (_) {}
     }
 
-    // 3. 사용자가 설정창에 직접 저장한 방 전용 캐릭터/페르소나 메모 포함
-    const manualNote = loadRoomNote(activeRoomKey);
-    if (manualNote) {
-      charChunks.unshift(`[사용자 지정 캐릭터·페르소나 설정]\n${manualNote}`);
-    }
+    try {
+      if (window.indexedDB && typeof window.indexedDB.databases === "function") {
+        const dbs = await window.indexedDB.databases();
+        for (const dbInfo of dbs) {
+          if (!dbInfo?.name) continue;
+          await new Promise((resolve) => {
+            const req = window.indexedDB.open(dbInfo.name);
+            req.onerror = () => resolve();
+            req.onsuccess = () => {
+              const db = req.result;
+              const storeNames = Array.from(db.objectStoreNames || []).filter(
+                (s) => !/summary|message|chat_log|cache|file|blob|image/i.test(s)
+              );
+              if (storeNames.length === 0) {
+                db.close();
+                resolve();
+                return;
+              }
+              try {
+                const tx = db.transaction(storeNames, "readonly");
+                tx.oncomplete = () => {
+                  db.close();
+                  resolve();
+                };
+                tx.onerror = () => {
+                  db.close();
+                  resolve();
+                };
+                for (const sName of storeNames) {
+                  const store = tx.objectStore(sName);
+                  const getAllReq = store.getAll();
+                  getAllReq.onsuccess = () => {
+                    const records = getAllReq.result;
+                    if (Array.isArray(records)) {
+                      inspectObject(records, 0, sName.toLowerCase());
+                    }
+                  };
+                }
+              } catch (_) {
+                db.close();
+                resolve();
+              }
+            };
+          });
+        }
+      }
+    } catch (_) {}
 
     return {
-      characterPromptText: charChunks.join("\n\n").slice(0, 7500),
-      personaPromptText: personaChunks.join("\n\n").slice(0, 3500)
+      characterPromptText: charChunks.join("\n\n").slice(0, 9500),
+      personaPromptText: personaChunks.join("\n\n").slice(0, 4000)
     };
   }
 
@@ -560,14 +741,14 @@ export function setup(ctx) {
     const cfg = loadCfg();
     const charName = detectCharacterNameFromHeader();
     const recentChat = collectRecentChatContext(14);
-    const { characterPromptText, personaPromptText } = extractCharacterAndPersonaInfo(charName);
+    const { characterPromptText, personaPromptText } = await extractCharacterAndPersonaInfo(charName, targetRoomKey);
 
     const promptSections = [
       `당신은 현재 진행 중인 롤플레이 채팅을 밖에서 함께 지켜보는 '고스트 어시스턴트'입니다.`,
       `[역할 구분 핵심 규칙 — 절대 혼동 금지]`,
       `1. 지금 당신에게 질문하는 사람(사용자)은 '[유저(플레이어) 발화]'를 직접 조종하는 플레이어입니다.`,
       `2. '[상대 캐릭터(AI) 발화]'는 AI가 연기하는 상대방 캐릭터(${charName})의 서술입니다. 상대 캐릭터의 지문이나 상태창에 여러 인물이 언급되더라도, 플레이어가 조종하는 주인공(유저)과 상대 AI 캐릭터를 절대 뒤바꾸지 마세요.`,
-      `3. 아래 제공되는 [캐릭터 설정], [유저 페르소나 설정], [최근 대화 내역]을 종합해 사용자의 질문(상대 캐릭터의 현재 심리, 숨겨진 의도, 설정 기반 행동 이유, 공략 팁, 다음 인풋 추천 등)에 대해 메타 시점에서 명확하게 답변해 주세요.`,
+      `3. 아래 제공되는 [캐릭터 설정 / 프롬프트], [유저 페르소나 설정], [최근 대화 내역]을 종합해 사용자의 질문(상대 캐릭터의 프로필·과거사·현재 심리·숨겨진 의도·공략 팁·다음 인풋 추천 등)에 대해 메타 시점에서 명확하게 답변해 주세요.`,
       `4. 캐릭터로 빙의해 대사를 치지 말고, 관찰자/조언자 톤의 한국어로 답변하세요.`
     ];
 
@@ -582,13 +763,14 @@ export function setup(ctx) {
     const systemInstruction = promptSections.join("\n");
 
     try {
-      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      const res = await origFetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
           "HTTP-Referer": "https://lumiverse.ai",
-          "X-Title": "Lumiverse Ghost Mode"
+          "X-Title": "Lumiverse Ghost Mode",
+          "X-Spindle-Ghost": "1"
         },
         body: JSON.stringify({
           model: cfg.model || "google/gemma-4-26b-a4b-it",
@@ -627,7 +809,7 @@ export function setup(ctx) {
     }
   }
 
-  function openGhostSettingsModal() {
+  async function openGhostSettingsModal() {
     const existing = document.getElementById("spindle-ghost-cfg-modal");
     if (existing) existing.remove();
 
@@ -635,9 +817,9 @@ export function setup(ctx) {
     const cfg = loadCfg();
     const detectedKey = findOpenRouterApiKey();
     const charName = detectCharacterNameFromHeader();
-    const { characterPromptText, personaPromptText } = extractCharacterAndPersonaInfo(charName);
+    const { characterPromptText, personaPromptText } = await extractCharacterAndPersonaInfo(charName, activeRoomKey);
     const currentNote = loadRoomNote(activeRoomKey);
-    const autoDetectedCount = (characterPromptText ? 1 : 0) + (personaPromptText ? 1 : 0);
+    const hasAutoData = Boolean(characterPromptText || personaPromptText);
 
     const modal = document.createElement("div");
     modal.id = "spindle-ghost-cfg-modal";
@@ -705,9 +887,9 @@ export function setup(ctx) {
         <div>
           <div style="font-size:12px; color:#c4b5fd; font-weight:600; margin-bottom:5px;">
             ${escapeHtml(charName)} 방 캐릭터/페르소나 설정
-            ${autoDetectedCount > 0 ? "<span style='color:#34d399; font-weight:400;'>(자동 연동됨)</span>" : "<span style='color:#9ca3af; font-weight:400;'>(필요 시 보충 입력)</span>"}
+            ${hasAutoData ? "<span style='color:#34d399; font-weight:400;'>(프롬프트 자동 감지됨)</span>" : "<span style='color:#9ca3af; font-weight:400;'>(추가 메모 가능)</span>"}
           </div>
-          <textarea id="sgh-note-input" rows="4" placeholder="캐릭터 핵심 설정이나 내 페르소나 정보를 적어두면 고스트 AI가 매 턴 함께 읽습니다. (비워두면 자동 감지된 설정만 사용)" style="
+          <textarea id="sgh-note-input" rows="4" placeholder="자동 감지된 캐릭터·페르소나 프롬프트 외에 추가로 강조할 설정이 있으면 입력하세요." style="
             width:100%; box-sizing:border-box; background:#121118; border:1px solid #374151;
             border-radius:10px; padding:9px 11px; color:#f3f4f6; font-size:12.5px; line-height:1.45;
             resize:vertical; outline:none; font-family:inherit;
@@ -1045,6 +1227,7 @@ export function setup(ctx) {
   window.__spindleGhostCleanup = () => {
     clearTimeout(timer);
     observer.disconnect();
+    window.fetch = origFetch;
     interceptEvents.forEach((evtType) => {
       document.removeEventListener(evtType, onCaptureTouchOrClick, true);
     });
