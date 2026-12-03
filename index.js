@@ -61,7 +61,6 @@ export function setup(ctx) {
     return textareas[textareas.length - 1] || null;
   }
 
-  // 모바일 키보드 유무와 상관없이 입력창 바로 위 위치를 정확히 계산
   function getPanelBottomPx() {
     const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const textarea = getBottomTextarea();
@@ -128,10 +127,11 @@ export function setup(ctx) {
     return "상대 캐릭터";
   }
 
+  // 유령 버튼이 켜져 있으면 대화 전이라도 패널을 즉시 표시
   function updateGhostPanelLayout() {
     let panel = document.getElementById("spindle-ghost-panel");
     const hasChatInput = Boolean(getBottomTextarea());
-    const showPanel = hasChatInput && isGhostActive && ghostHistory.length > 0;
+    const showPanel = hasChatInput && isGhostActive;
 
     if (!showPanel) {
       if (panel) panel.style.display = "none";
@@ -179,8 +179,9 @@ export function setup(ctx) {
         e.stopPropagation();
         ghostHistory = [];
         const thread = panel.querySelector("#spindle-ghost-thread");
-        if (thread) thread.innerHTML = "";
-        updateGhostPanelLayout();
+        if (thread) {
+          thread.innerHTML = `<div id="sgh-empty-hint" style="font-size:12px; color:#9ca3af; text-align:center; padding:8px 0;">본편과 분리된 고스트 모드입니다. 아래 입력창에 질문을 입력해 보세요.</div>`;
+        }
       });
 
       panel.querySelector("#sgh-panel-hide").addEventListener("click", (e) => {
@@ -190,9 +191,14 @@ export function setup(ctx) {
       });
     }
 
+    const thread = panel.querySelector("#spindle-ghost-thread");
+    if (thread && ghostHistory.length === 0 && !thread.querySelector("#sgh-empty-hint")) {
+      thread.innerHTML = `<div id="sgh-empty-hint" style="font-size:12px; color:#9ca3af; text-align:center; padding:8px 0;">본편과 분리된 고스트 모드입니다. 아래 입력창에 질문을 입력해 보세요.</div>`;
+    }
+
     const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const bottomOffset = getPanelBottomPx();
-    const maxH = Math.max(150, Math.min(Math.round(viewH * 0.46), viewH - bottomOffset - 68));
+    const maxH = Math.max(120, Math.min(Math.round(viewH * 0.46), viewH - bottomOffset - 68));
 
     panel.setAttribute(
       "style",
@@ -217,7 +223,7 @@ export function setup(ctx) {
       ].join(";")
     );
 
-    return panel.querySelector("#spindle-ghost-thread");
+    return thread;
   }
 
   function escapeHtml(str) {
@@ -246,6 +252,9 @@ export function setup(ctx) {
   function appendGhostBubble(role, text, isTemp = false) {
     const thread = updateGhostPanelLayout();
     if (!thread) return null;
+
+    const hint = thread.querySelector("#sgh-empty-hint");
+    if (hint) hint.remove();
 
     const bubble = document.createElement("div");
     if (isTemp) bubble.id = "spindle-ghost-loading";
@@ -304,7 +313,6 @@ export function setup(ctx) {
 
     const apiKey = findOpenRouterApiKey();
     if (!apiKey) {
-      ghostHistory.push({ role: "assistant", content: "API 키 오류" });
       appendGhostBubble(
         "assistant",
         "⚠️ OpenRouter API 키를 찾지 못했습니다. 상단 유령 버튼 옆 [⚙️] 아이콘을 눌러 API 키를 한 번 입력해 주세요."
@@ -514,7 +522,6 @@ export function setup(ctx) {
     updateGhostPanelLayout();
   }
 
-  // 입력창 우측의 전송 버튼을 DOM 구조+좌표 이중 판별하여 본편 전송 100% 차단
   function attachSendInterceptor() {
     if (document.body.dataset.spindleGhostIntercepted === "1") return;
     document.body.dataset.spindleGhostIntercepted = "1";
@@ -558,7 +565,7 @@ export function setup(ctx) {
 
     const isSendButtonTarget = (target) => {
       if (!target) return false;
-      if (target.closest("#spindle-ghost-panel") || target.closest("#spindle-ghost-top-group")) return false;
+      if (target.closest("#spindle-ghost-panel") || target.closest("#spindle-ghost-toggle-btn")) return false;
 
       const textarea = getBottomTextarea();
       if (!textarea) return false;
@@ -568,7 +575,6 @@ export function setup(ctx) {
       if (!btn) return false;
       const bRect = btn.getBoundingClientRect();
 
-      // 입력창 오른쪽 끝 영역(화면 우측 25% 이내)에 있는 하단 버튼
       const isBottomArea = bRect.top >= tRect.top - 20 && bRect.bottom <= tRect.bottom + 25;
       const isRightSendArea = bRect.left >= Math.min(tRect.right - 20, window.innerWidth * 0.75);
       return isBottomArea && isRightSendArea;
@@ -597,7 +603,6 @@ export function setup(ctx) {
     );
   }
 
-  // 상단 헤더가 리렌더링되어 아이콘이 사라져도 즉시 재삽입
   function ensureTopHeaderButtons() {
     attachSendInterceptor();
 
@@ -731,7 +736,6 @@ export function setup(ctx) {
   }
 
   ensureTopHeaderButtons();
-  // 무거운 전체 DOM 감시 대신 900ms 간격으로 가볍게 상태 동기화
   setInterval(ensureTopHeaderButtons, 900);
 
   if (window.visualViewport) {
