@@ -1,5 +1,6 @@
 export function setup(ctx) {
   const GHOST_CFG_KEY = "spindle_ghost_mode_cfg_v1";
+  const GHOST_HIST_PREFIX = "spindle_ghost_hist_v1_";
 
   const DEFAULT_CFG = {
     model: "google/gemma-4-26b-a4b-it",
@@ -7,6 +8,7 @@ export function setup(ctx) {
   };
 
   let isGhostActive = false;
+  let activeRoomKey = "";
   let ghostHistory = [];
   let isRequesting = false;
   let lastInterceptAt = 0;
@@ -51,14 +53,103 @@ export function setup(ctx) {
     return "";
   }
 
+  function isElementActuallyVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const st = window.getComputedStyle(el);
+    if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return (
+      r.width > 0 &&
+      r.height > 0 &&
+      r.right > 0 &&
+      r.left < window.innerWidth &&
+      r.bottom > 0 &&
+      r.top < window.innerHeight
+    );
+  }
+
   function getBottomTextarea() {
     const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
+      if (!isElementActuallyVisible(el)) return false;
       const r = el.getBoundingClientRect();
       return r.width > 100 && r.height > 0 && r.top > viewH * 0.35;
     });
     return textareas[textareas.length - 1] || null;
+  }
+
+  // 상단 헤더에서 현재 채팅방 캐릭터 이름 추출
+  function detectCharacterNameFromHeader() {
+    try {
+      const blacklisted = /^(자료|메뉴|설정|채팅|목록|검색|프로필|추론|프리셋|연결|탐색기|weaver|loom|lumiverse|openrouter|gemini|claude|gpt|gemma)$/i;
+      const topTexts = Array.from(document.querySelectorAll("header *, nav *, div, span, h1, h2, h3, p")).filter((el) => {
+        if (el.children.length > 0) return false;
+        if (!isElementActuallyVisible(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r.top >= 4 && r.top <= 72 && r.left >= 36 && r.left <= window.innerWidth * 0.65;
+      });
+
+      for (const el of topTexts) {
+        const txt = (el.textContent || "").trim();
+        if (!txt || txt.length > 22 || blacklisted.test(txt)) continue;
+        const parentTxt = (el.parentElement?.parentElement?.innerText || "").trim();
+        if (parentTxt.includes("·") || /gemini|claude|gpt|argon|flash|carbon|gemma/i.test(parentTxt)) {
+          return txt;
+        }
+      }
+
+      for (const el of topTexts) {
+        const txt = (el.textContent || "").trim();
+        if (txt && txt.length >= 1 && txt.length <= 20 && !blacklisted.test(txt) && !/^\d+$/.test(txt)) {
+          return txt;
+        }
+      }
+
+      if (document.title) {
+        const t = document.title.split(/[-|·]/)[0].trim();
+        if (t && t.length <= 20 && !blacklisted.test(t)) return t;
+      }
+    } catch (_) {}
+    return "상대 캐릭터";
+  }
+
+  // 현재 채팅방의 고유 키 생성 (URL 경로/파라미터 + 캐릭터 이름)
+  function getCurrentRoomKey() {
+    const pathPart = `${window.location.pathname || ""}${window.location.search || ""}${window.location.hash || ""}`.trim();
+    const charName = detectCharacterNameFromHeader();
+    const rawId = `${pathPart}::${charName}`;
+    return GHOST_HIST_PREFIX + encodeURIComponent(rawId);
+  }
+
+  function loadRoomHistory(roomKey) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(roomKey) || "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveRoomHistory(roomKey, historyList) {
+    if (!roomKey) return;
+    try {
+      // 최근 40개 메시지까지만 저장하여 용량 과부하 방지
+      localStorage.setItem(roomKey, JSON.stringify(historyList.slice(-40)));
+    } catch (_) {}
+  }
+
+  // 채팅방 전환 감지 시 해당 방의 고스트 기록으로 즉시 교체
+  function syncRoomHistoryIfChanged() {
+    const currentKey = getCurrentRoomKey();
+    if (currentKey === activeRoomKey) return false;
+
+    activeRoomKey = currentKey;
+    ghostHistory = loadRoomHistory(activeRoomKey);
+    renderAllGhostHistory();
+    return true;
   }
 
   function getPanelBottomPx() {
@@ -90,6 +181,7 @@ export function setup(ctx) {
       document.querySelectorAll("[class*='message' i], [data-message-id], article")
     ).filter((el) => {
       if (el.closest("#spindle-ghost-panel")) return false;
+      if (!isElementActuallyVisible(el)) return false;
       const r = el.getBoundingClientRect();
       return r.width > 80 && r.height > 20;
     });
@@ -117,115 +209,6 @@ export function setup(ctx) {
     return messages.slice(-maxMessages).join("\n\n---\n\n");
   }
 
-  function getCharacterName() {
-    try {
-      if (document.title) {
-        const t = document.title.split(/[-|·]/)[0].trim();
-        if (t && t.length <= 20 && !/lumiverse/i.test(t)) return t;
-      }
-    } catch (_) {}
-    return "상대 캐릭터";
-  }
-
-  // 유령 버튼이 켜져 있으면 대화 전이라도 패널을 즉시 표시
-  function updateGhostPanelLayout() {
-    let panel = document.getElementById("spindle-ghost-panel");
-    const hasChatInput = Boolean(getBottomTextarea());
-    const showPanel = hasChatInput && isGhostActive;
-
-    if (!showPanel) {
-      if (panel) panel.style.display = "none";
-      return panel ? panel.querySelector("#spindle-ghost-thread") : null;
-    }
-
-    if (!panel) {
-      panel = document.createElement("div");
-      panel.id = "spindle-ghost-panel";
-      panel.innerHTML = `
-        <div id="spindle-ghost-panel-header" style="
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          padding: 8px 13px;
-          border-bottom: 1px dashed rgba(167, 139, 250, 0.35);
-          background: rgba(20, 18, 32, 0.96);
-          flex-shrink: 0;
-        ">
-          <span style="font-size: 12px; font-weight: 700; color: #c4b5fd;">👻 고스트 대화창</span>
-          <div style="display: flex; align-items: center; gap: 10px;">
-            <button type="button" id="sgh-panel-clear" style="
-              background: transparent; border: none; color: #9ca3af; font-size: 11px; cursor: pointer; padding: 2px 4px;
-            ">대화 비우기</button>
-            <button type="button" id="sgh-panel-hide" style="
-              background: transparent; border: none; color: #d1d5db; font-size: 14px; cursor: pointer; padding: 0 4px;
-            " title="고스트 모드 끄기">✕</button>
-          </div>
-        </div>
-        <div id="spindle-ghost-thread" style="
-          flex: 1;
-          overflow-y: auto;
-          overscroll-behavior: contain;
-          -webkit-overflow-scrolling: touch;
-          padding: 12px 12px 14px 12px;
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-        "></div>
-      `;
-
-      document.documentElement.appendChild(panel);
-
-      panel.querySelector("#sgh-panel-clear").addEventListener("click", (e) => {
-        e.stopPropagation();
-        ghostHistory = [];
-        const thread = panel.querySelector("#spindle-ghost-thread");
-        if (thread) {
-          thread.innerHTML = `<div id="sgh-empty-hint" style="font-size:12px; color:#9ca3af; text-align:center; padding:8px 0;">본편과 분리된 고스트 모드입니다. 아래 입력창에 질문을 입력해 보세요.</div>`;
-        }
-      });
-
-      panel.querySelector("#sgh-panel-hide").addEventListener("click", (e) => {
-        e.stopPropagation();
-        isGhostActive = false;
-        syncGhostUI();
-      });
-    }
-
-    const thread = panel.querySelector("#spindle-ghost-thread");
-    if (thread && ghostHistory.length === 0 && !thread.querySelector("#sgh-empty-hint")) {
-      thread.innerHTML = `<div id="sgh-empty-hint" style="font-size:12px; color:#9ca3af; text-align:center; padding:8px 0;">본편과 분리된 고스트 모드입니다. 아래 입력창에 질문을 입력해 보세요.</div>`;
-    }
-
-    const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-    const bottomOffset = getPanelBottomPx();
-    const maxH = Math.max(120, Math.min(Math.round(viewH * 0.46), viewH - bottomOffset - 68));
-
-    panel.setAttribute(
-      "style",
-      [
-        "position: fixed !important",
-        "left: 10px !important",
-        "right: 10px !important",
-        `bottom: ${bottomOffset}px !important`,
-        "max-width: 740px !important",
-        "margin: 0 auto !important",
-        `max-height: ${maxH}px !important`,
-        "background: rgba(16, 15, 25, 0.96) !important",
-        "backdrop-filter: blur(12px) !important",
-        "border: 1.5px dashed rgba(167, 139, 250, 0.65) !important",
-        "border-radius: 16px !important",
-        "box-shadow: 0 12px 34px rgba(0, 0, 0, 0.65) !important",
-        "display: flex !important",
-        "flex-direction: column !important",
-        "overflow: hidden !important",
-        "z-index: 2147483635 !important",
-        "pointer-events: auto !important"
-      ].join(";")
-    );
-
-    return thread;
-  }
-
   function escapeHtml(str) {
     return (str || "")
       .replace(/&/g, "&amp;")
@@ -249,13 +232,7 @@ export function setup(ctx) {
     }
   }
 
-  function appendGhostBubble(role, text, isTemp = false) {
-    const thread = updateGhostPanelLayout();
-    if (!thread) return null;
-
-    const hint = thread.querySelector("#sgh-empty-hint");
-    if (hint) hint.remove();
-
+  function createBubbleElement(role, text, isTemp = false) {
     const bubble = document.createElement("div");
     if (isTemp) bubble.id = "spindle-ghost-loading";
 
@@ -301,6 +278,148 @@ export function setup(ctx) {
       });
     }
 
+    return bubble;
+  }
+
+  function renderAllGhostHistory() {
+    const panel = document.getElementById("spindle-ghost-panel");
+    if (!panel) return;
+
+    const titleEl = panel.querySelector("#sgh-panel-title");
+    const charName = detectCharacterNameFromHeader();
+    if (titleEl) {
+      titleEl.textContent = charName && charName !== "상대 캐릭터" ? `👻 ${charName} · 고스트 대화창` : "👻 고스트 대화창";
+    }
+
+    const thread = panel.querySelector("#spindle-ghost-thread");
+    if (!thread) return;
+
+    thread.innerHTML = "";
+    if (ghostHistory.length === 0) {
+      thread.innerHTML = `<div id="sgh-empty-hint" style="font-size:12px; color:#9ca3af; text-align:center; padding:8px 0;">${escapeHtml(charName)} 방 전용 고스트 모드입니다. 아래 입력창에 질문을 입력해 보세요.</div>`;
+      return;
+    }
+
+    for (const msg of ghostHistory) {
+      thread.appendChild(createBubbleElement(msg.role, msg.content, false));
+    }
+    requestAnimationFrame(() => {
+      thread.scrollTop = thread.scrollHeight;
+    });
+  }
+
+  function updateGhostPanelLayout() {
+    let panel = document.getElementById("spindle-ghost-panel");
+    const hasChatInput = Boolean(getBottomTextarea());
+    const showPanel = hasChatInput && isGhostActive;
+
+    if (!showPanel) {
+      if (panel) panel.style.display = "none";
+      return panel ? panel.querySelector("#spindle-ghost-thread") : null;
+    }
+
+    if (!panel) {
+      panel = document.createElement("div");
+      panel.id = "spindle-ghost-panel";
+      panel.innerHTML = `
+        <div id="spindle-ghost-panel-header" style="
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          padding: 8px 13px;
+          border-bottom: 1px dashed rgba(167, 139, 250, 0.35);
+          background: rgba(20, 18, 32, 0.96);
+          flex-shrink: 0;
+        ">
+          <span id="sgh-panel-title" style="font-size: 12px; font-weight: 700; color: #c4b5fd;">👻 고스트 대화창</span>
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <button type="button" id="sgh-panel-clear" style="
+              background: transparent; border: none; color: #9ca3af; font-size: 11px; cursor: pointer; padding: 2px 4px;
+            ">이 방 비우기</button>
+            <button type="button" id="sgh-panel-hide" style="
+              background: transparent; border: none; color: #d1d5db; font-size: 14px; cursor: pointer; padding: 0 4px;
+            " title="고스트 모드 끄기">✕</button>
+          </div>
+        </div>
+        <div id="spindle-ghost-thread" style="
+          flex: 1;
+          overflow-y: auto;
+          overscroll-behavior: contain;
+          -webkit-overflow-scrolling: touch;
+          padding: 12px 12px 14px 12px;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        "></div>
+      `;
+
+      document.documentElement.appendChild(panel);
+
+      panel.querySelector("#sgh-panel-clear").addEventListener("click", (e) => {
+        e.stopPropagation();
+        ghostHistory = [];
+        saveRoomHistory(activeRoomKey, ghostHistory);
+        renderAllGhostHistory();
+      });
+
+      panel.querySelector("#sgh-panel-hide").addEventListener("click", (e) => {
+        e.stopPropagation();
+        isGhostActive = false;
+        syncGhostUI();
+      });
+
+      renderAllGhostHistory();
+    }
+
+    const titleEl = panel.querySelector("#sgh-panel-title");
+    const charName = detectCharacterNameFromHeader();
+    if (titleEl) {
+      titleEl.textContent = charName && charName !== "상대 캐릭터" ? `👻 ${charName} · 고스트 대화창` : "👻 고스트 대화창";
+    }
+
+    const thread = panel.querySelector("#spindle-ghost-thread");
+    if (thread && ghostHistory.length === 0 && !thread.querySelector("#sgh-empty-hint")) {
+      renderAllGhostHistory();
+    }
+
+    const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    const bottomOffset = getPanelBottomPx();
+    const maxH = Math.max(120, Math.min(Math.round(viewH * 0.46), viewH - bottomOffset - 68));
+
+    panel.setAttribute(
+      "style",
+      [
+        "position: fixed !important",
+        "left: 10px !important",
+        "right: 10px !important",
+        `bottom: ${bottomOffset}px !important`,
+        "max-width: 740px !important",
+        "margin: 0 auto !important",
+        `max-height: ${maxH}px !important`,
+        "background: rgba(16, 15, 25, 0.96) !important",
+        "backdrop-filter: blur(12px) !important",
+        "border: 1.5px dashed rgba(167, 139, 250, 0.65) !important",
+        "border-radius: 16px !important",
+        "box-shadow: 0 12px 34px rgba(0, 0, 0, 0.65) !important",
+        "display: flex !important",
+        "flex-direction: column !important",
+        "overflow: hidden !important",
+        "z-index: 2147483635 !important",
+        "pointer-events: auto !important"
+      ].join(";")
+    );
+
+    return thread;
+  }
+
+  function appendGhostBubble(role, text, isTemp = false) {
+    const thread = updateGhostPanelLayout();
+    if (!thread) return null;
+
+    const hint = thread.querySelector("#sgh-empty-hint");
+    if (hint) hint.remove();
+
+    const bubble = createBubbleElement(role, text, isTemp);
     thread.appendChild(bubble);
     requestAnimationFrame(() => {
       thread.scrollTop = thread.scrollHeight;
@@ -310,6 +429,9 @@ export function setup(ctx) {
 
   async function sendGhostMessage(userPrompt) {
     if (!userPrompt.trim() || isRequesting) return;
+
+    syncRoomHistoryIfChanged();
+    const targetRoomKey = activeRoomKey;
 
     const apiKey = findOpenRouterApiKey();
     if (!apiKey) {
@@ -322,12 +444,13 @@ export function setup(ctx) {
 
     isRequesting = true;
     ghostHistory.push({ role: "user", content: userPrompt });
+    saveRoomHistory(targetRoomKey, ghostHistory);
     appendGhostBubble("user", userPrompt);
 
     const loadingEl = appendGhostBubble("assistant", "분석 중...", true);
 
     const cfg = loadCfg();
-    const charName = getCharacterName();
+    const charName = detectCharacterNameFromHeader();
     const recentChat = collectRecentChatContext(14);
 
     const systemInstruction = [
@@ -363,15 +486,24 @@ export function setup(ctx) {
 
       if (!res.ok) {
         const errMsg = data?.error?.message || `HTTP ${res.status} 오류`;
-        appendGhostBubble("assistant", `⚠️ 호출 실패: ${errMsg}`);
+        if (activeRoomKey === targetRoomKey) {
+          appendGhostBubble("assistant", `⚠️ 호출 실패: ${errMsg}`);
+        }
       } else {
         const reply = data?.choices?.[0]?.message?.content?.trim() || "(응답이 비어 있습니다)";
-        ghostHistory.push({ role: "assistant", content: reply });
-        appendGhostBubble("assistant", reply);
+        const targetHist = activeRoomKey === targetRoomKey ? ghostHistory : loadRoomHistory(targetRoomKey);
+        targetHist.push({ role: "assistant", content: reply });
+        saveRoomHistory(targetRoomKey, targetHist);
+
+        if (activeRoomKey === targetRoomKey) {
+          appendGhostBubble("assistant", reply);
+        }
       }
     } catch (err) {
       if (loadingEl) loadingEl.remove();
-      appendGhostBubble("assistant", `⚠️ 네트워크 오류: ${err?.message || "연결 실패"}`);
+      if (activeRoomKey === targetRoomKey) {
+        appendGhostBubble("assistant", `⚠️ 네트워크 오류: ${err?.message || "연결 실패"}`);
+      }
     } finally {
       isRequesting = false;
     }
@@ -482,6 +614,8 @@ export function setup(ctx) {
   }
 
   function syncGhostUI() {
+    syncRoomHistoryIfChanged();
+
     const textarea = getBottomTextarea();
     const ghostBtn = document.getElementById("spindle-ghost-toggle-btn");
     const cfgBtn = document.getElementById("spindle-ghost-cfg-btn");
@@ -606,16 +740,29 @@ export function setup(ctx) {
   function ensureTopHeaderButtons() {
     attachSendInterceptor();
 
-    const hasChatInput = Boolean(getBottomTextarea());
-    if (!hasChatInput) return;
+    const activeTextarea = getBottomTextarea();
+    const existingGhostBtn = document.getElementById("spindle-ghost-toggle-btn");
+    const existingCfgBtn = document.getElementById("spindle-ghost-cfg-btn");
 
-    if (document.getElementById("spindle-ghost-toggle-btn")) {
-      syncGhostUI();
+    if (!activeTextarea) {
+      if (existingGhostBtn) existingGhostBtn.remove();
+      if (existingCfgBtn) existingCfgBtn.remove();
+      updateGhostPanelLayout();
       return;
+    }
+
+    if (existingGhostBtn) {
+      if (isElementActuallyVisible(existingGhostBtn)) {
+        syncGhostUI();
+        return;
+      }
+      existingGhostBtn.remove();
+      if (existingCfgBtn) existingCfgBtn.remove();
     }
 
     const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
       if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
+      if (!isElementActuallyVisible(svg)) return false;
       const r = svg.getBoundingClientRect();
       return (
         r.width >= 12 &&
@@ -624,7 +771,8 @@ export function setup(ctx) {
         r.height <= 32 &&
         r.top >= 0 &&
         r.top <= 110 &&
-        r.left >= window.innerWidth * 0.45
+        r.left >= window.innerWidth * 0.45 &&
+        r.right <= window.innerWidth
       );
     });
 
