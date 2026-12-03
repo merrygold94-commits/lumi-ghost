@@ -60,30 +60,37 @@ function bootGhostMode() {
     return "";
   }
 
-  function isVisible(el) {
+  // 잘 되던 버전의 가시성 검사 복원 (offsetParent 제거 — fixed/sticky 헤더에서도 정상 인식)
+  function isElementActuallyVisible(el) {
     if (!el || !el.isConnected) return false;
-    if (el.offsetParent === null && window.getComputedStyle(el).position !== "fixed") return false;
     const st = window.getComputedStyle(el);
-    if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) return false;
+    if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) {
+      return false;
+    }
     const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
+    return (
+      r.width > 0 &&
+      r.height > 0 &&
+      r.right > 0 &&
+      r.left < window.innerWidth &&
+      r.bottom > 0 &&
+      r.top < window.innerHeight
+    );
   }
 
-  // 현재 활성 화면(중앙 뷰포트)에 있는 하단 입력창 찾기
-  function getActiveTextarea() {
-    const midX = window.innerWidth / 2;
-    const list = Array.from(document.querySelectorAll("textarea")).filter((el) => {
+  function getBottomTextarea() {
+    const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
-      if (!isVisible(el)) return false;
+      if (!isElementActuallyVisible(el)) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 80 && r.left < midX && r.right > midX;
+      return r.width > 100 && r.height > 0 && r.top > viewH * 0.35;
     });
-    return list[list.length - 1] || null;
+    return textareas[textareas.length - 1] || null;
   }
 
   function detectCharacterNameFromHeader() {
     try {
-      const midX = window.innerWidth / 2;
       const blacklisted = /^(자료|메뉴|설정|채팅|목록|검색|프로필|추론|프리셋|연결|탐색기|배경화면|정규식|분기|테마|확장|횟수|weaver|loom|lumiverse|openrouter|gemini|claude|gpt|gemma)$/i;
       const isInvalidName = (str) => {
         if (!str || str.length < 2 || str.length > 20) return true;
@@ -95,9 +102,9 @@ function bootGhostMode() {
 
       const topTexts = Array.from(document.querySelectorAll("header *, nav *, div, span, h1, h2, h3, p")).filter((el) => {
         if (el.children.length > 0) return false;
-        if (!isVisible(el)) return false;
+        if (!isElementActuallyVisible(el)) return false;
         const r = el.getBoundingClientRect();
-        return r.top >= 0 && r.top <= 72 && r.left >= 20 && r.left <= midX + 60;
+        return r.top >= 4 && r.top <= 68 && r.left >= 36 && r.left <= window.innerWidth * 0.65;
       });
 
       for (const el of topTexts) {
@@ -159,7 +166,7 @@ function bootGhostMode() {
 
   function getPanelBottomPx() {
     const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-    const textarea = getActiveTextarea();
+    const textarea = getBottomTextarea();
     if (!textarea) return 115;
 
     const tRect = textarea.getBoundingClientRect();
@@ -186,9 +193,9 @@ function bootGhostMode() {
       document.querySelectorAll("[class*='message' i], [data-message-id], article")
     ).filter((el) => {
       if (el.closest("#spindle-ghost-panel")) return false;
-      if (!isVisible(el)) return false;
+      if (!isElementActuallyVisible(el)) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 80 && r.height > 20 && r.left < screenMidX && r.right > screenMidX;
+      return r.width > 80 && r.height > 20;
     });
 
     const seenTexts = new Set();
@@ -315,7 +322,7 @@ function bootGhostMode() {
 
   function updateGhostPanelLayout() {
     let panel = document.getElementById("spindle-ghost-panel");
-    const hasChatInput = Boolean(getActiveTextarea());
+    const hasChatInput = Boolean(getBottomTextarea());
 
     if (!isGhostActive || !hasChatInput) {
       if (panel) panel.style.display = "none";
@@ -623,7 +630,7 @@ function bootGhostMode() {
   function syncGhostUI() {
     syncRoomHistoryIfChanged();
 
-    const textarea = getActiveTextarea();
+    const textarea = getBottomTextarea();
     const ghostBtn = document.getElementById("spindle-ghost-toggle-btn");
     const cfgBtn = document.getElementById("spindle-ghost-cfg-btn");
 
@@ -677,7 +684,7 @@ function bootGhostMode() {
   const executeGhostSubmit = (e) => {
     if (!isGhostActive) return false;
 
-    const textarea = getActiveTextarea();
+    const textarea = getBottomTextarea();
     if (!textarea) return false;
 
     const val = (textarea.value || "").trim();
@@ -710,7 +717,7 @@ function bootGhostMode() {
       return false;
     }
 
-    const textarea = getActiveTextarea();
+    const textarea = getBottomTextarea();
     if (!textarea) return false;
     const tRect = textarea.getBoundingClientRect();
 
@@ -742,50 +749,44 @@ function bootGhostMode() {
   document.addEventListener("submit", onCaptureSubmit, true);
 
   function ensureTopHeaderButtons() {
-    const activeTextarea = getActiveTextarea();
+    const activeTextarea = getBottomTextarea();
     const existingGhostBtn = document.getElementById("spindle-ghost-toggle-btn");
     const existingCfgBtn = document.getElementById("spindle-ghost-cfg-btn");
 
     if (!activeTextarea) {
       if (existingGhostBtn) existingGhostBtn.remove();
       if (existingCfgBtn) existingCfgBtn.remove();
-      updateGhostPanelLayout();
       return;
     }
 
-    // 기존 버튼이 현재 화면 중앙 영역에 정상적으로 살아있으면 상태만 동기화
-    if (existingGhostBtn && isVisible(existingGhostBtn)) {
-      const br = existingGhostBtn.getBoundingClientRect();
+    if (existingGhostBtn) {
       const parentTxt = (existingGhostBtn.parentElement?.innerText || "").trim();
       const isInsideDrawerTabs = /배경화면|정규식|테마|확장/.test(parentTxt);
-      if (!isInsideDrawerTabs && br.left >= 0 && br.right <= window.innerWidth) {
+      if (!isInsideDrawerTabs && isElementActuallyVisible(existingGhostBtn)) {
         syncGhostUI();
         return;
       }
+      existingGhostBtn.remove();
+      if (existingCfgBtn) existingCfgBtn.remove();
     }
 
-    // 화면 밖으로 밀려난 이전 방 버튼이 남아있다면 제거
-    if (existingGhostBtn) existingGhostBtn.remove();
-    if (existingCfgBtn) existingCfgBtn.remove();
-
-    // 현재 화면(0 ~ window.innerWidth) 상단에 보이는 아이콘 SVG만 탐색
     const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
       if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
-      if (!isVisible(svg)) return false;
+      if (!isElementActuallyVisible(svg)) return false;
 
       const btnParent = svg.closest("button, [role='button'], a");
       if (btnParent && (btnParent.innerText || "").trim().length > 0) return false;
 
       const r = svg.getBoundingClientRect();
       return (
-        r.width >= 10 &&
-        r.width <= 36 &&
-        r.height >= 10 &&
-        r.height <= 36 &&
+        r.width >= 12 &&
+        r.width <= 32 &&
+        r.height >= 12 &&
+        r.height <= 32 &&
         r.top >= 0 &&
-        r.top <= 125 &&
-        r.left >= window.innerWidth * 0.35 &&
-        r.right <= window.innerWidth + 4
+        r.top <= 110 &&
+        r.left >= window.innerWidth * 0.45 &&
+        r.right <= window.innerWidth
       );
     });
 
@@ -795,7 +796,7 @@ function bootGhostMode() {
     const rightmostY = topSvgs[topSvgs.length - 1].getBoundingClientRect().top;
 
     const sameRowSvgs = topSvgs.filter(
-      (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostY) <= 20
+      (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostY) <= 16
     );
     if (sameRowSvgs.length < 2) return;
 
@@ -804,7 +805,7 @@ function bootGhostMode() {
     let iconBox = firstSvg;
     while (iconBox.parentElement) {
       const pr = iconBox.parentElement.getBoundingClientRect();
-      if (pr.width > 0 && pr.width <= 60 && pr.height > 0 && pr.height <= 60) {
+      if (pr.width > 0 && pr.width <= 56 && pr.height > 0 && pr.height <= 56) {
         iconBox = iconBox.parentElement;
       } else {
         break;
@@ -812,7 +813,7 @@ function bootGhostMode() {
     }
 
     const parent = iconBox.parentElement;
-    if (!parent || parent.getBoundingClientRect().height > 100) return;
+    if (!parent || parent.getBoundingClientRect().height > 90) return;
 
     if (/배경화면|정규식|테마|확장/.test(parent.innerText || "")) return;
     if (parent.querySelector("#spindle-ghost-toggle-btn")) return;
@@ -940,7 +941,7 @@ function bootGhostMode() {
   window.addEventListener("hashchange", scheduleCheck);
 
   ensureTopHeaderButtons();
-  const loopId = setInterval(ensureTopHeaderButtons, 500);
+  const loopId = setInterval(ensureTopHeaderButtons, 650);
 
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", updateGhostPanelLayout);
