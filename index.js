@@ -186,6 +186,149 @@ export function setup(ctx) {
     return true;
   }
 
+  // 내부 저장소 및 ctx 구조 스캔 리포트 생성 (/진단 명령어용, API 키 노출 차단)
+  async function runStorageDiagnostics(charName) {
+    const lines = [];
+    lines.push(`[진단 리포트 — 대상 캐릭터: ${charName}]`);
+    lines.push(`URL: ${window.location.pathname}${window.location.search}${window.location.hash}`);
+
+    // 1. ctx 키 확인
+    try {
+      if (ctx && typeof ctx === "object") {
+        const ctxKeys = Object.keys(ctx);
+        lines.push(`\n1) ctx keys (${ctxKeys.length}): ${ctxKeys.join(", ") || "없음"}`);
+        for (const k of ctxKeys) {
+          const val = ctx[k];
+          if (val && typeof val === "object") {
+            lines.push(`  - ctx.${k}: ${Object.keys(val).slice(0, 15).join(", ")}`);
+          } else {
+            lines.push(`  - ctx.${k}: (${typeof val})`);
+          }
+        }
+      } else {
+        lines.push(`\n1) ctx: ${typeof ctx}`);
+      }
+    } catch (e) {
+      lines.push(`\n1) ctx 오류: ${e?.message}`);
+    }
+
+    // 2. window 전역 커스텀 객체 확인
+    try {
+      const winKeys = Object.keys(window).filter((k) =>
+        /spindle|lumi|loom|weaver|store|state|db|chat|char|persona|zustand|pinia|redux/i.test(k)
+      );
+      lines.push(`\n2) window 관련 키: ${winKeys.join(", ") || "없음"}`);
+    } catch (_) {}
+
+    // 3. localStorage 키 및 샘플 구조 확인
+    try {
+      const lsLines = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || k.startsWith("spindle_ghost_")) continue;
+        if (/key|token|secret|auth/i.test(k)) {
+          lsLines.push(`  - ${k}: (보안 마스킹)`);
+          continue;
+        }
+        const v = localStorage.getItem(k) || "";
+        let preview = `len=${v.length}`;
+        if (v.startsWith("{")) {
+          try {
+            const p = JSON.parse(v);
+            preview += ` keys=[${Object.keys(p).slice(0, 10).join(",")}]`;
+          } catch (_) {}
+        } else if (v.startsWith("[")) {
+          try {
+            const arr = JSON.parse(v);
+            const firstKeys = arr[0] && typeof arr[0] === "object" ? Object.keys(arr[0]).slice(0, 8).join(",") : "";
+            preview += ` arr(${arr.length}) firstKeys=[${firstKeys}]`;
+          } catch (_) {}
+        }
+        lsLines.push(`  - ${k}: ${preview}`);
+      }
+      lines.push(`\n3) localStorage (${lsLines.length}개):\n${lsLines.join("\n") || "  없음"}`);
+    } catch (_) {}
+
+    // 4. sessionStorage 키 확인
+    try {
+      const ssKeys = [];
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const k = sessionStorage.key(i);
+        if (k) ssKeys.push(`${k}(len=${(sessionStorage.getItem(k) || "").length})`);
+      }
+      lines.push(`\n4) sessionStorage: ${ssKeys.join(", ") || "없음"}`);
+    } catch (_) {}
+
+    // 5. IndexedDB 데이터베이스 및 스토어·샘플 필드명 확인
+    try {
+      if (window.indexedDB && typeof window.indexedDB.databases === "function") {
+        const dbs = await window.indexedDB.databases();
+        if (!dbs || dbs.length === 0) {
+          lines.push(`\n5) IndexedDB: 조회된 DB 없음 (목록 비공개 웹뷰)`);
+        } else {
+          const dbLines = [];
+          for (const dbInfo of dbs) {
+            if (!dbInfo?.name) continue;
+            await new Promise((resolve) => {
+              const req = window.indexedDB.open(dbInfo.name);
+              req.onerror = () => {
+                dbLines.push(`  - DB[${dbInfo.name}]: 열기 실패`);
+                resolve();
+              };
+              req.onsuccess = () => {
+                const db = req.result;
+                const stores = Array.from(db.objectStoreNames || []);
+                if (stores.length === 0) {
+                  dbLines.push(`  - DB[${dbInfo.name}]: 스토어 없음`);
+                  db.close();
+                  resolve();
+                  return;
+                }
+                try {
+                  const tx = db.transaction(stores, "readonly");
+                  tx.oncomplete = () => {
+                    db.close();
+                    resolve();
+                  };
+                  tx.onerror = () => {
+                    db.close();
+                    resolve();
+                  };
+                  for (const sName of stores) {
+                    const st = tx.objectStore(sName);
+                    const countReq = st.count();
+                    const allReq = st.getAll(null, 2);
+                    allReq.onsuccess = () => {
+                      const sample = Array.isArray(allReq.result) ? allReq.result[0] : null;
+                      const sampleKeys =
+                        sample && typeof sample === "object"
+                          ? Object.keys(sample).slice(0, 12).join(",")
+                          : typeof sample;
+                      dbLines.push(
+                        `  - DB[${dbInfo.name}].${sName} (count=${countReq.result ?? "?"}): keys=[${sampleKeys || "empty"}]`
+                      );
+                    };
+                  }
+                } catch (err) {
+                  dbLines.push(`  - DB[${dbInfo.name}]: 트랜잭션 오류(${err?.message})`);
+                  db.close();
+                  resolve();
+                }
+              };
+            });
+          }
+          lines.push(`\n5) IndexedDB (${dbs.length}개):\n${dbLines.join("\n")}`);
+        }
+      } else {
+        lines.push(`\n5) IndexedDB.databases(): 미지원 환경`);
+      }
+    } catch (e) {
+      lines.push(`\n5) IndexedDB 오류: ${e?.message}`);
+    }
+
+    return lines.join("\n");
+  }
+
   function extractPromptFieldsFromPayload(dataObj, charName) {
     const found = [];
     const seen = new Set();
@@ -234,7 +377,32 @@ export function setup(ctx) {
     return found.join("\n\n");
   }
 
-  // 비표준 커스텀 헤더 없이 본문 문자열로 고스트 요청을 식별하여 CORS 차단 방지
+  function captureRequestBody(url, bodyStr) {
+    if (!bodyStr || bodyStr.includes("SPINDLE_GHOST_ASSISTANT_TAG")) return;
+    try {
+      if (/chat\/completions|generateContent|messages|openrouter|generativelanguage|anthropic|openai/i.test(url)) {
+        const payload = JSON.parse(bodyStr);
+        const sysParts = [];
+        if (Array.isArray(payload.messages)) {
+          for (const m of payload.messages) {
+            if (m && (m.role === "system" || m.role === "developer") && typeof m.content === "string") {
+              sysParts.push(m.content);
+            }
+          }
+        }
+        if (typeof payload.system === "string") sysParts.push(payload.system);
+        if (Array.isArray(payload.systemInstruction?.parts)) {
+          for (const p of payload.systemInstruction.parts) {
+            if (typeof p?.text === "string") sysParts.push(p.text);
+          }
+        }
+        if (sysParts.length > 0) {
+          saveCapturedSystemPrompt(getCurrentRoomKey(), sysParts.join("\n\n"));
+        }
+      }
+    } catch (_) {}
+  }
+
   const origFetch = window.fetch;
   window.fetch = async function (...args) {
     const [resource, config] = args;
@@ -242,30 +410,9 @@ export function setup(ctx) {
     const bodyStr = typeof config?.body === "string" ? config.body : "";
     const isGhostReq = bodyStr.includes("SPINDLE_GHOST_ASSISTANT_TAG");
 
-    try {
-      if (!isGhostReq && bodyStr) {
-        if (/chat\/completions|generateContent|messages|openrouter|generativelanguage|anthropic|openai/i.test(url)) {
-          const payload = JSON.parse(bodyStr);
-          const sysParts = [];
-          if (Array.isArray(payload.messages)) {
-            for (const m of payload.messages) {
-              if (m && (m.role === "system" || m.role === "developer") && typeof m.content === "string") {
-                sysParts.push(m.content);
-              }
-            }
-          }
-          if (typeof payload.system === "string") sysParts.push(payload.system);
-          if (Array.isArray(payload.systemInstruction?.parts)) {
-            for (const p of payload.systemInstruction.parts) {
-              if (typeof p?.text === "string") sysParts.push(p.text);
-            }
-          }
-          if (sysParts.length > 0) {
-            saveCapturedSystemPrompt(getCurrentRoomKey(), sysParts.join("\n\n"));
-          }
-        }
-      }
-    } catch (_) {}
+    if (!isGhostReq && bodyStr) {
+      captureRequestBody(url, bodyStr);
+    }
 
     const response = await origFetch.apply(this, args);
 
@@ -352,7 +499,7 @@ export function setup(ctx) {
 
     const manualNote = loadRoomNote(roomKey);
     if (manualNote) {
-      pushUnique(charChunks, "사용자 지정 캐릭터·페르소나 설정", manualNote);
+      pushUnique(charChunks, "사용자 지정 캐릭터·페르소나 프롬프트", manualNote);
     }
 
     const capturedSys = loadCapturedSystemPrompt(roomKey);
@@ -386,54 +533,6 @@ export function setup(ctx) {
         }
       } catch (_) {}
     }
-
-    try {
-      if (window.indexedDB && typeof window.indexedDB.databases === "function") {
-        const dbs = await window.indexedDB.databases();
-        for (const dbInfo of dbs) {
-          if (!dbInfo?.name) continue;
-          await new Promise((resolve) => {
-            const req = window.indexedDB.open(dbInfo.name);
-            req.onerror = () => resolve();
-            req.onsuccess = () => {
-              const db = req.result;
-              const storeNames = Array.from(db.objectStoreNames || []).filter(
-                (s) => !/summary|message|chat_log|cache|file|blob|image/i.test(s)
-              );
-              if (storeNames.length === 0) {
-                db.close();
-                resolve();
-                return;
-              }
-              try {
-                const tx = db.transaction(storeNames, "readonly");
-                tx.oncomplete = () => {
-                  db.close();
-                  resolve();
-                };
-                tx.onerror = () => {
-                  db.close();
-                  resolve();
-                };
-                for (const sName of storeNames) {
-                  const store = tx.objectStore(sName);
-                  const getAllReq = store.getAll();
-                  getAllReq.onsuccess = () => {
-                    const records = getAllReq.result;
-                    if (Array.isArray(records)) {
-                      inspectObject(records, 0, sName.toLowerCase());
-                    }
-                  };
-                }
-              } catch (_) {
-                db.close();
-                resolve();
-              }
-            };
-          });
-        }
-      }
-    } catch (_) {}
 
     return {
       characterPromptText: charChunks.join("\n\n").slice(0, 9500),
@@ -716,10 +815,22 @@ export function setup(ctx) {
   }
 
   async function sendGhostMessage(userPrompt) {
-    if (!userPrompt.trim() || isRequesting) return;
+    const trimmedPrompt = userPrompt.trim();
+    if (!trimmedPrompt || isRequesting) return;
 
     syncRoomHistoryIfChanged();
     const targetRoomKey = activeRoomKey;
+    const charName = detectCharacterNameFromHeader();
+
+    // '/진단' 또는 '/diag' 입력 시 API 비용 없이 내부 저장소 구조만 바로 출력
+    if (/^\/(진단|diag|debug)$/i.test(trimmedPrompt)) {
+      appendGhostBubble("user", trimmedPrompt);
+      const loadingEl = appendGhostBubble("assistant", "내부 저장소 구조 확인 중...", true);
+      const report = await runStorageDiagnostics(charName);
+      if (loadingEl) loadingEl.remove();
+      appendGhostBubble("assistant", report);
+      return;
+    }
 
     const apiKey = findOpenRouterApiKey();
     if (!apiKey) {
@@ -731,14 +842,13 @@ export function setup(ctx) {
     }
 
     isRequesting = true;
-    ghostHistory.push({ role: "user", content: userPrompt });
+    ghostHistory.push({ role: "user", content: trimmedPrompt });
     saveRoomHistory(targetRoomKey, ghostHistory);
-    appendGhostBubble("user", userPrompt);
+    appendGhostBubble("user", trimmedPrompt);
 
     const loadingEl = appendGhostBubble("assistant", "분석 중...", true);
 
     const cfg = loadCfg();
-    const charName = detectCharacterNameFromHeader();
     const recentChat = collectRecentChatContext(14);
     const { characterPromptText, personaPromptText } = await extractCharacterAndPersonaInfo(charName, targetRoomKey);
 
@@ -747,7 +857,7 @@ export function setup(ctx) {
       `[역할 구분 핵심 규칙 — 절대 혼동 금지]`,
       `1. 지금 당신에게 질문하는 사람(사용자)은 '[유저(플레이어) 발화]'를 직접 조종하는 플레이어입니다.`,
       `2. '[상대 캐릭터(AI) 발화]'는 AI가 연기하는 상대방 캐릭터(${charName})의 서술입니다. 상대 캐릭터의 지문이나 상태창에 여러 인물이 언급되더라도, 플레이어가 조종하는 주인공(유저)과 상대 AI 캐릭터를 절대 뒤바꾸지 마세요.`,
-      `3. 아래 제공되는 [캐릭터 설정 / 프롬프트], [유저 페르소나 설정], [최근 대화 내역]을 종합해 사용자의 질문(상대 캐릭터의 프로필·과거사·현재 심리·숨겨진 의도·공략 팁·다음 인풋 추천 등)에 대해 메타 시점에서 명확하게 답변해 주세요.`,
+      `3. 아래 제공되는 [캐릭터 설정 / 프롬프트], [유저 페르소나 설정], [최근 대화 내역]을 종합해 사용자의 질문에 대해 메타 시점에서 명확하게 답변해 주세요.`,
       `4. 캐릭터로 빙의해 대사를 치지 말고, 관찰자/조언자 톤의 한국어로 답변하세요.`
     ];
 
@@ -884,10 +994,10 @@ export function setup(ctx) {
 
         <div>
           <div style="font-size:12px; color:#c4b5fd; font-weight:600; margin-bottom:5px;">
-            ${escapeHtml(charName)} 방 캐릭터/페르소나 설정
-            ${hasAutoData ? "<span style='color:#34d399; font-weight:400;'>(프롬프트 자동 감지됨)</span>" : "<span style='color:#9ca3af; font-weight:400;'>(추가 메모 가능)</span>"}
+            ${escapeHtml(charName)} 방 캐릭터/페르소나 프롬프트
+            ${hasAutoData ? "<span style='color:#34d399; font-weight:400;'>(연동 완료)</span>" : "<span style='color:#fbbf24; font-weight:400;'>(추가 메모 가능)</span>"}
           </div>
-          <textarea id="sgh-note-input" rows="4" placeholder="자동 감지된 캐릭터·페르소나 프롬프트 외에 추가로 강조할 설정이 있으면 입력하세요." style="
+          <textarea id="sgh-note-input" rows="4" placeholder="추가로 강조할 설정이 있으면 입력하세요." style="
             width:100%; box-sizing:border-box; background:#121118; border:1px solid #374151;
             border-radius:10px; padding:9px 11px; color:#f3f4f6; font-size:12.5px; line-height:1.45;
             resize:vertical; outline:none; font-family:inherit;
