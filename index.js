@@ -60,7 +60,7 @@ function bootGhostMode() {
     return "";
   }
 
-  // 잘 되던 버전의 가시성 검사 복원 (offsetParent 제거 — fixed/sticky 헤더에서도 정상 인식)
+  // 모바일 DPR 소수점 픽셀 오차를 허용하는 가시성 검사
   function isElementActuallyVisible(el) {
     if (!el || !el.isConnected) return false;
     const st = window.getComputedStyle(el);
@@ -71,10 +71,10 @@ function bootGhostMode() {
     return (
       r.width > 0 &&
       r.height > 0 &&
-      r.right > 0 &&
-      r.left < window.innerWidth &&
-      r.bottom > 0 &&
-      r.top < window.innerHeight
+      r.right > 2 &&
+      r.left < window.innerWidth - 2 &&
+      r.bottom > 2 &&
+      r.top < window.innerHeight - 2
     );
   }
 
@@ -84,7 +84,7 @@ function bootGhostMode() {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
       if (!isElementActuallyVisible(el)) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 100 && r.height > 0 && r.top > viewH * 0.35;
+      return r.width > 90 && r.height > 0 && r.top > viewH * 0.35;
     });
     return textareas[textareas.length - 1] || null;
   }
@@ -749,164 +749,167 @@ function bootGhostMode() {
   document.addEventListener("submit", onCaptureSubmit, true);
 
   function ensureTopHeaderButtons() {
-    const activeTextarea = getBottomTextarea();
-    const existingGhostBtn = document.getElementById("spindle-ghost-toggle-btn");
-    const existingCfgBtn = document.getElementById("spindle-ghost-cfg-btn");
+    try {
+      const activeTextarea = getActiveTextarea();
+      const existingGhostBtn = document.getElementById("spindle-ghost-toggle-btn");
+      const existingCfgBtn = document.getElementById("spindle-ghost-cfg-btn");
 
-    if (!activeTextarea) {
-      if (existingGhostBtn) existingGhostBtn.remove();
-      if (existingCfgBtn) existingCfgBtn.remove();
-      return;
-    }
-
-    if (existingGhostBtn) {
-      const parentTxt = (existingGhostBtn.parentElement?.innerText || "").trim();
-      const isInsideDrawerTabs = /배경화면|정규식|테마|확장/.test(parentTxt);
-      if (!isInsideDrawerTabs && isElementActuallyVisible(existingGhostBtn)) {
-        syncGhostUI();
+      if (!activeTextarea) {
+        if (existingGhostBtn) existingGhostBtn.remove();
+        if (existingCfgBtn) existingCfgBtn.remove();
+        updateGhostPanelLayout();
         return;
       }
-      existingGhostBtn.remove();
-      if (existingCfgBtn) existingCfgBtn.remove();
-    }
 
-    const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
-      if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
-      if (!isElementActuallyVisible(svg)) return false;
-
-      const btnParent = svg.closest("button, [role='button'], a");
-      if (btnParent && (btnParent.innerText || "").trim().length > 0) return false;
-
-      const r = svg.getBoundingClientRect();
-      return (
-        r.width >= 12 &&
-        r.width <= 32 &&
-        r.height >= 12 &&
-        r.height <= 32 &&
-        r.top >= 0 &&
-        r.top <= 110 &&
-        r.left >= window.innerWidth * 0.45 &&
-        r.right <= window.innerWidth
-      );
-    });
-
-    if (topSvgs.length < 2) return;
-
-    topSvgs.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    const rightmostY = topSvgs[topSvgs.length - 1].getBoundingClientRect().top;
-
-    const sameRowSvgs = topSvgs.filter(
-      (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostY) <= 16
-    );
-    if (sameRowSvgs.length < 2) return;
-
-    const firstSvg = sameRowSvgs[0];
-
-    let iconBox = firstSvg;
-    while (iconBox.parentElement) {
-      const pr = iconBox.parentElement.getBoundingClientRect();
-      if (pr.width > 0 && pr.width <= 56 && pr.height > 0 && pr.height <= 56) {
-        iconBox = iconBox.parentElement;
-      } else {
-        break;
+      if (existingGhostBtn) {
+        const parentTxt = (existingGhostBtn.parentElement?.innerText || "").trim();
+        const isInsideDrawerTabs = /배경화면|정규식|테마|확장/.test(parentTxt);
+        if (!isInsideDrawerTabs && isElementActuallyVisible(existingGhostBtn)) {
+          syncGhostUI();
+          return;
+        }
+        existingGhostBtn.remove();
+        if (existingCfgBtn) existingCfgBtn.remove();
       }
-    }
 
-    const parent = iconBox.parentElement;
-    if (!parent || parent.getBoundingClientRect().height > 90) return;
+      const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
+        if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
+        if (!isElementActuallyVisible(svg)) return false;
 
-    if (/배경화면|정규식|테마|확장/.test(parent.innerText || "")) return;
-    if (parent.querySelector("#spindle-ghost-toggle-btn")) return;
+        const btnParent = svg.closest("button, [role='button'], a");
+        if (btnParent && (btnParent.innerText || "").trim().length > 0) return false;
 
-    const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
+        const r = svg.getBoundingClientRect();
+        return (
+          r.width >= 10 &&
+          r.width <= 36 &&
+          r.height >= 10 &&
+          r.height <= 36 &&
+          r.top >= 0 &&
+          r.top <= 125 &&
+          r.left >= window.innerWidth * 0.35 &&
+          r.right <= window.innerWidth + 20
+        );
+      });
 
-    const ghostBtn = document.createElement("button");
-    ghostBtn.id = "spindle-ghost-toggle-btn";
-    ghostBtn.type = "button";
-    ghostBtn.title = "고스트 모드 전환";
-    ghostBtn.setAttribute(
-      "style",
-      [
-        "background: transparent",
-        "border: 1px solid transparent",
-        "border-radius: 8px",
-        `color: ${iconColor}`,
-        "width: 32px",
-        "height: 32px",
-        "padding: 0",
-        "margin-right: 4px",
-        "display: inline-flex",
-        "align-items: center",
-        "justify-content: center",
-        "vertical-align: middle",
-        "cursor: pointer",
-        "flex-shrink: 0",
-        "touch-action: manipulation"
-      ].join(";")
-    );
-    ghostBtn.innerHTML = `
-      <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
-           fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M9 10h.01"/><path d="M15 10h.01"/>
-        <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"/>
-      </svg>
-    `;
+      if (topSvgs.length < 2) return;
 
-    const cfgBtn = document.createElement("button");
-    cfgBtn.id = "spindle-ghost-cfg-btn";
-    cfgBtn.type = "button";
-    cfgBtn.title = "고스트 모델 설정";
-    cfgBtn.setAttribute(
-      "style",
-      [
-        "background: transparent",
-        "border: none",
-        "border-radius: 8px",
-        "color: #c4b5fd",
-        "width: 28px",
-        "height: 32px",
-        "padding: 0",
-        "margin-right: 4px",
-        "display: none",
-        "align-items: center",
-        "justify-content: center",
-        "vertical-align: middle",
-        "cursor: pointer",
-        "flex-shrink: 0",
-        "touch-action: manipulation"
-      ].join(";")
-    );
-    cfgBtn.innerHTML = `
-      <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
-           fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="3"/>
-        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-      </svg>
-    `;
+      topSvgs.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+      const rightmostY = topSvgs[topSvgs.length - 1].getBoundingClientRect().top;
 
-    ghostBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
+      const sameRowSvgs = topSvgs.filter(
+        (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostY) <= 20
+      );
+      if (sameRowSvgs.length < 2) return;
 
-      const now = Date.now();
-      if (now - lastToggleAt < 350) return;
-      lastToggleAt = now;
+      const firstSvg = sameRowSvgs[0];
 
-      isGhostActive = !isGhostActive;
+      let iconBox = firstSvg;
+      while (iconBox.parentElement) {
+        const pr = iconBox.parentElement.getBoundingClientRect();
+        if (pr.width > 0 && pr.width <= 60 && pr.height > 0 && pr.height <= 60) {
+          iconBox = iconBox.parentElement;
+        } else {
+          break;
+        }
+      }
+
+      const parent = iconBox.parentElement;
+      if (!parent || parent.getBoundingClientRect().height > 100) return;
+
+      if (/배경화면|정규식|테마|확장/.test(parent.innerText || "")) return;
+      if (parent.querySelector("#spindle-ghost-toggle-btn")) return;
+
+      const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
+
+      const ghostBtn = document.createElement("button");
+      ghostBtn.id = "spindle-ghost-toggle-btn";
+      ghostBtn.type = "button";
+      ghostBtn.title = "고스트 모드 전환";
+      ghostBtn.setAttribute(
+        "style",
+        [
+          "background: transparent",
+          "border: 1px solid transparent",
+          "border-radius: 8px",
+          `color: ${iconColor}`,
+          "width: 32px",
+          "height: 32px",
+          "padding: 0",
+          "margin-right: 4px",
+          "display: inline-flex",
+          "align-items: center",
+          "justify-content: center",
+          "vertical-align: middle",
+          "cursor: pointer",
+          "flex-shrink: 0",
+          "touch-action: manipulation"
+        ].join(";")
+      );
+      ghostBtn.innerHTML = `
+        <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+             fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 10h.01"/><path d="M15 10h.01"/>
+          <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"/>
+        </svg>
+      `;
+
+      const cfgBtn = document.createElement("button");
+      cfgBtn.id = "spindle-ghost-cfg-btn";
+      cfgBtn.type = "button";
+      cfgBtn.title = "고스트 모델 설정";
+      cfgBtn.setAttribute(
+        "style",
+        [
+          "background: transparent",
+          "border: none",
+          "border-radius: 8px",
+          "color: #c4b5fd",
+          "width: 28px",
+          "height: 32px",
+          "padding: 0",
+          "margin-right: 4px",
+          "display: none",
+          "align-items: center",
+          "justify-content: center",
+          "vertical-align: middle",
+          "cursor: pointer",
+          "flex-shrink: 0",
+          "touch-action: manipulation"
+        ].join(";")
+      );
+      cfgBtn.innerHTML = `
+        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
+             fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+      `;
+
+      ghostBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+
+        const now = Date.now();
+        if (now - lastToggleAt < 350) return;
+        lastToggleAt = now;
+
+        isGhostActive = !isGhostActive;
+        syncGhostUI();
+      });
+
+      cfgBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        openGhostSettingsModal();
+      });
+
+      parent.insertBefore(cfgBtn, iconBox);
+      parent.insertBefore(ghostBtn, cfgBtn);
       syncGhostUI();
-    });
-
-    cfgBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      openGhostSettingsModal();
-    });
-
-    parent.insertBefore(cfgBtn, iconBox);
-    parent.insertBefore(ghostBtn, cfgBtn);
-    syncGhostUI();
+    } catch (_) {}
   }
 
   let domTimer = null;
@@ -915,33 +918,23 @@ function bootGhostMode() {
     domTimer = setTimeout(ensureTopHeaderButtons, 150);
   };
 
-  const observer = new MutationObserver(scheduleCheck);
-  if (document.body) {
-    observer.observe(document.body, { childList: true, subtree: true });
-  } else {
-    window.addEventListener("DOMContentLoaded", () => {
-      if (document.body) observer.observe(document.body, { childList: true, subtree: true });
-    });
-  }
-
-  const origPushState = history.pushState;
-  const origReplaceState = history.replaceState;
-  history.pushState = function (...args) {
-    const ret = origPushState.apply(this, args);
-    scheduleCheck();
-    return ret;
-  };
-  history.replaceState = function (...args) {
-    const ret = origReplaceState.apply(this, args);
-    scheduleCheck();
-    return ret;
-  };
+  let observer = null;
+  try {
+    observer = new MutationObserver(scheduleCheck);
+    if (document.body) {
+      observer.observe(document.body, { childList: true, subtree: true });
+    } else {
+      window.addEventListener("DOMContentLoaded", () => {
+        if (document.body && observer) observer.observe(document.body, { childList: true, subtree: true });
+      });
+    }
+  } catch (_) {}
 
   window.addEventListener("popstate", scheduleCheck);
   window.addEventListener("hashchange", scheduleCheck);
 
   ensureTopHeaderButtons();
-  const loopId = setInterval(ensureTopHeaderButtons, 650);
+  const loopId = setInterval(ensureTopHeaderButtons, 500);
 
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", updateGhostPanelLayout);
@@ -952,9 +945,7 @@ function bootGhostMode() {
   window.__spindleGhostCleanup = () => {
     clearInterval(loopId);
     clearTimeout(domTimer);
-    observer.disconnect();
-    history.pushState = origPushState;
-    history.replaceState = origReplaceState;
+    if (observer) observer.disconnect();
     window.removeEventListener("popstate", scheduleCheck);
     window.removeEventListener("hashchange", scheduleCheck);
 
