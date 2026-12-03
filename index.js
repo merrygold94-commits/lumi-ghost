@@ -1,4 +1,4 @@
-export function setup(ctx) {
+function bootGhostMode() {
   if (typeof window.__spindleGhostCleanup === "function") {
     try {
       window.__spindleGhostCleanup();
@@ -908,16 +908,19 @@ export function setup(ctx) {
     syncGhostUI();
   }
 
-  // SPA 라우트 전환 및 DOM 렌더링 변화 즉시 감지
   let domTimer = null;
   const scheduleCheck = () => {
     clearTimeout(domTimer);
-    domTimer = setTimeout(ensureTopHeaderButtons, 180);
+    domTimer = setTimeout(ensureTopHeaderButtons, 150);
   };
 
   const observer = new MutationObserver(scheduleCheck);
   if (document.body) {
     observer.observe(document.body, { childList: true, subtree: true });
+  } else {
+    window.addEventListener("DOMContentLoaded", () => {
+      if (document.body) observer.observe(document.body, { childList: true, subtree: true });
+    });
   }
 
   const origPushState = history.pushState;
@@ -937,7 +940,7 @@ export function setup(ctx) {
   window.addEventListener("hashchange", scheduleCheck);
 
   ensureTopHeaderButtons();
-  const loopId = setInterval(ensureTopHeaderButtons, 700);
+  const loopId = setInterval(ensureTopHeaderButtons, 650);
 
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", updateGhostPanelLayout);
@@ -970,3 +973,10 @@ export function setup(ctx) {
     document.getElementById("spindle-ghost-cfg-modal")?.remove();
   };
 }
+
+// setup(ctx) 호출 여부와 무관하게 스크립트 로드 즉시 자동 실행
+export function setup(ctx) {
+  bootGhostMode();
+}
+
+bootGhostMode();
