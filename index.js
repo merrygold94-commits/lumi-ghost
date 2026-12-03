@@ -9,6 +9,7 @@ export function setup(ctx) {
   let isGhostActive = false;
   let ghostHistory = [];
   let isRequesting = false;
+  let lastInterceptAt = 0;
 
   function loadCfg() {
     try {
@@ -46,6 +47,14 @@ export function setup(ctx) {
     return "";
   }
 
+  function getBottomTextarea() {
+    const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 120 && r.height > 0 && r.top > window.innerHeight * 0.4;
+    });
+    return textareas[textareas.length - 1] || null;
+  }
+
   function collectRecentChatContext(maxMessages = 14) {
     const messages = [];
     const blocks = Array.from(
@@ -79,11 +88,9 @@ export function setup(ctx) {
     return "캐릭터";
   }
 
-  function getOrCreateGhostThread() {
-    let thread = document.getElementById("spindle-ghost-thread");
-    if (thread) return thread;
-
+  function findChatScrollContainer() {
     const scrollContainers = Array.from(document.querySelectorAll("main, div")).filter((el) => {
+      if (el.closest("#spindle-ghost-thread")) return false;
       const st = window.getComputedStyle(el);
       const r = el.getBoundingClientRect();
       return (
@@ -92,8 +99,25 @@ export function setup(ctx) {
         r.width > 200
       );
     });
+    return scrollContainers[0] || document.scrollingElement || document.body;
+  }
 
-    const targetParent = scrollContainers[0] || document.body;
+  function scrollGhostToBottom() {
+    const scroller = findChatScrollContainer();
+    setTimeout(() => {
+      try {
+        scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
+      } catch (_) {
+        scroller.scrollTop = scroller.scrollHeight;
+      }
+    }, 60);
+  }
+
+  function getOrCreateGhostThread() {
+    let thread = document.getElementById("spindle-ghost-thread");
+    if (thread) return thread;
+
+    const targetParent = findChatScrollContainer();
 
     thread = document.createElement("div");
     thread.id = "spindle-ghost-thread";
@@ -102,8 +126,8 @@ export function setup(ctx) {
       [
         "width: 100%",
         "max-width: 760px",
-        "margin: 14px auto 24px auto",
-        "padding: 0 14px",
+        "margin: 14px auto 0 auto",
+        "padding: 0 14px 175px 14px",
         "box-sizing: border-box",
         "display: flex",
         "flex-direction: column",
@@ -136,21 +160,21 @@ export function setup(ctx) {
       [
         `align-self: ${isUser ? "flex-end" : "flex-start"}`,
         "max-width: 88%",
-        `background: ${isUser ? "rgba(139, 92, 246, 0.14)" : "rgba(24, 22, 36, 0.88)"}`,
-        `border: 1.5px dashed ${isUser ? "rgba(167, 139, 250, 0.7)" : "rgba(139, 92, 246, 0.55)"}`,
+        `background: ${isUser ? "rgba(139, 92, 246, 0.16)" : "rgba(24, 22, 36, 0.94)"}`,
+        `border: 1.5px dashed ${isUser ? "rgba(167, 139, 250, 0.75)" : "rgba(139, 92, 246, 0.6)"}`,
         "border-radius: 16px",
         "padding: 11px 14px",
         "color: #ede9fe",
         "font-size: 13.5px",
         "line-height: 1.55",
-        "box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25)",
+        "box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28)",
         "word-break: break-word"
       ].join(";")
     );
 
     const headerTag = isUser
       ? `<div style="font-size:11px; font-weight:700; color:#c4b5fd; margin-bottom:4px;">👻 나</div>`
-      : `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+      : `<div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:5px;">
            <span style="font-size:11px; font-weight:700; color:#a78bfa;">👻 고스트 AI</span>
            <button type="button" class="sgh-clear-btn" style="
              background:transparent; border:none; color:#9ca3af; font-size:11px; cursor:pointer; padding:0 2px;
@@ -170,7 +194,7 @@ export function setup(ctx) {
     }
 
     thread.appendChild(bubble);
-    bubble.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    scrollGhostToBottom();
     return bubble;
   }
 
@@ -238,6 +262,7 @@ export function setup(ctx) {
       appendGhostBubble("assistant", `⚠️ 네트워크 오류: ${err?.message || "연결 실패"}`);
     } finally {
       isRequesting = false;
+      scrollGhostToBottom();
     }
   }
 
@@ -346,11 +371,7 @@ export function setup(ctx) {
   }
 
   function syncGhostInputVisuals() {
-    const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
-      const r = el.getBoundingClientRect();
-      return r.width > 120 && r.height > 0 && r.top > window.innerHeight * 0.4;
-    });
-    const textarea = textareas[textareas.length - 1];
+    const textarea = getBottomTextarea();
     const ghostBtn = document.getElementById("spindle-ghost-toggle-btn");
     const cfgBtn = document.getElementById("spindle-ghost-cfg-btn");
 
@@ -386,26 +407,30 @@ export function setup(ctx) {
     }
   }
 
+  // 모바일 touchstart / pointerdown / click / submit 모두 가로채 본편 RP 전송 원천 차단
   function attachSendInterceptor() {
     if (document.body.dataset.spindleGhostIntercepted === "1") return;
     document.body.dataset.spindleGhostIntercepted = "1";
 
-    const handleIntercept = (e) => {
-      if (!isGhostActive) return;
+    const executeGhostSubmit = (e) => {
+      if (!isGhostActive) return false;
 
-      const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 120 && r.height > 0 && r.top > window.innerHeight * 0.4;
-      });
-      const textarea = textareas[textareas.length - 1];
-      if (!textarea) return;
+      const textarea = getBottomTextarea();
+      if (!textarea) return false;
 
       const val = (textarea.value || "").trim();
-      if (!val) return;
 
+      // 이벤트 전파 즉시 차단
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
+
+      if (!val) return true;
+
+      // pointerdown -> touchend -> click 연속 중복 호출 방지
+      const now = Date.now();
+      if (now - lastInterceptAt < 400) return true;
+      lastInterceptAt = now;
 
       const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value");
       if (proto && proto.set) {
@@ -414,20 +439,46 @@ export function setup(ctx) {
         textarea.value = "";
       }
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      textarea.dispatchEvent(new Event("change", { bubbles: true }));
 
       sendGhostMessage(val);
+      return true;
     };
 
+    const isSendButtonTarget = (target) => {
+      if (!target) return false;
+      const textarea = getBottomTextarea();
+      if (!textarea) return false;
+      const tRect = textarea.getBoundingClientRect();
+
+      const btn = target.closest("button, [role='button']");
+      if (!btn) return false;
+      const bRect = btn.getBoundingClientRect();
+
+      // 입력창과 같은 가로줄에 있고 입력창 오른쪽 끝에 붙어 있는 전송 버튼 판별
+      const sameRow = Math.abs(bRect.top + bRect.height / 2 - (tRect.top + tRect.height / 2)) < 45;
+      const onRightSide = bRect.left >= tRect.right - 15;
+      return sameRow && onRightSide;
+    };
+
+    ["pointerdown", "touchstart", "touchend", "click"].forEach((evtType) => {
+      document.addEventListener(
+        evtType,
+        (e) => {
+          if (!isGhostActive) return;
+          if (isSendButtonTarget(e.target)) {
+            executeGhostSubmit(e);
+          }
+        },
+        true
+      );
+    });
+
     document.addEventListener(
-      "click",
+      "submit",
       (e) => {
         if (!isGhostActive) return;
-        const btn = e.target?.closest("button");
-        if (!btn) return;
-        const r = btn.getBoundingClientRect();
-        if (r.top > window.innerHeight * 0.55 && r.left > window.innerWidth * 0.72) {
-          handleIntercept(e);
-        }
+        executeGhostSubmit(e);
       },
       true
     );
@@ -437,14 +488,13 @@ export function setup(ctx) {
       (e) => {
         if (!isGhostActive) return;
         if (e.key === "Enter" && !e.shiftKey && e.target?.tagName === "TEXTAREA") {
-          handleIntercept(e);
+          executeGhostSubmit(e);
         }
       },
       true
     );
   }
 
-  // 우측 상단 3개 SVG 아이콘 중 맨 왼쪽 아이콘의 바로 앞에 직접 삽입
   function injectIntoTopHeader() {
     attachSendInterceptor();
     if (document.getElementById("spindle-ghost-toggle-btn")) {
@@ -452,13 +502,9 @@ export function setup(ctx) {
       return;
     }
 
-    const hasChatInput = Array.from(document.querySelectorAll("textarea")).some((el) => {
-      const r = el.getBoundingClientRect();
-      return r.width > 120 && r.height > 0 && r.top > window.innerHeight * 0.4;
-    });
+    const hasChatInput = Boolean(getBottomTextarea());
     if (!hasChatInput) return;
 
-    // 상단(Y: 0~110px) 우측 절반의 SVG 아이콘 수집
     const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
       if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
       const r = svg.getBoundingClientRect();
@@ -483,10 +529,8 @@ export function setup(ctx) {
     );
     if (sameRowSvgs.length < 2) return;
 
-    // 우측 상단 3개 아이콘 중 맨 왼쪽 SVG 선택
     const firstSvg = sameRowSvgs[0];
 
-    // firstSvg를 감싸는 개별 아이콘 래퍼(크기 56px 이하)까지 올라감
     let iconBox = firstSvg;
     while (iconBox.parentElement) {
       const pr = iconBox.parentElement.getBoundingClientRect();
