@@ -60,7 +60,6 @@ function bootGhostMode() {
     return "";
   }
 
-  // 모바일 DPR 소수점 픽셀 오차를 허용하는 가시성 검사
   function isElementActuallyVisible(el) {
     if (!el || !el.isConnected) return false;
     const st = window.getComputedStyle(el);
@@ -750,7 +749,7 @@ function bootGhostMode() {
 
   function ensureTopHeaderButtons() {
     try {
-      const activeTextarea = getActiveTextarea();
+      const activeTextarea = getBottomTextarea();
       const existingGhostBtn = document.getElementById("spindle-ghost-toggle-btn");
       const existingCfgBtn = document.getElementById("spindle-ghost-cfg-btn");
 
