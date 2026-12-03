@@ -106,7 +106,7 @@ export function setup(ctx) {
     const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 120 && r.height > 0 && r.top > window.innerHeight * 0.4;
+      return r.width > 120 && r.height > 0 && r.top > window.innerHeight * 0.35;
     });
     return textareas[textareas.length - 1] || null;
   }
@@ -186,13 +186,11 @@ export function setup(ctx) {
     return true;
   }
 
-  // 내부 저장소 및 ctx 구조 스캔 리포트 생성 (/진단 명령어용, API 키 노출 차단)
   async function runStorageDiagnostics(charName) {
     const lines = [];
-    lines.push(`[진단 리포트 — 대상 캐릭터: ${charName}]`);
+    lines.push(`[진단 리포트 — 대상: ${charName}]`);
     lines.push(`URL: ${window.location.pathname}${window.location.search}${window.location.hash}`);
 
-    // 1. ctx 키 확인
     try {
       if (ctx && typeof ctx === "object") {
         const ctxKeys = Object.keys(ctx);
@@ -212,7 +210,6 @@ export function setup(ctx) {
       lines.push(`\n1) ctx 오류: ${e?.message}`);
     }
 
-    // 2. window 전역 커스텀 객체 확인
     try {
       const winKeys = Object.keys(window).filter((k) =>
         /spindle|lumi|loom|weaver|store|state|db|chat|char|persona|zustand|pinia|redux/i.test(k)
@@ -220,7 +217,6 @@ export function setup(ctx) {
       lines.push(`\n2) window 관련 키: ${winKeys.join(", ") || "없음"}`);
     } catch (_) {}
 
-    // 3. localStorage 키 및 샘플 구조 확인
     try {
       const lsLines = [];
       for (let i = 0; i < localStorage.length; i++) {
@@ -249,7 +245,6 @@ export function setup(ctx) {
       lines.push(`\n3) localStorage (${lsLines.length}개):\n${lsLines.join("\n") || "  없음"}`);
     } catch (_) {}
 
-    // 4. sessionStorage 키 확인
     try {
       const ssKeys = [];
       for (let i = 0; i < sessionStorage.length; i++) {
@@ -259,12 +254,11 @@ export function setup(ctx) {
       lines.push(`\n4) sessionStorage: ${ssKeys.join(", ") || "없음"}`);
     } catch (_) {}
 
-    // 5. IndexedDB 데이터베이스 및 스토어·샘플 필드명 확인
     try {
       if (window.indexedDB && typeof window.indexedDB.databases === "function") {
         const dbs = await window.indexedDB.databases();
         if (!dbs || dbs.length === 0) {
-          lines.push(`\n5) IndexedDB: 조회된 DB 없음 (목록 비공개 웹뷰)`);
+          lines.push(`\n5) IndexedDB: 조회된 DB 없음`);
         } else {
           const dbLines = [];
           for (const dbInfo of dbs) {
@@ -822,13 +816,25 @@ export function setup(ctx) {
     const targetRoomKey = activeRoomKey;
     const charName = detectCharacterNameFromHeader();
 
-    // '/진단' 또는 '/diag' 입력 시 API 비용 없이 내부 저장소 구조만 바로 출력
+    // '/진단' 입력 시 ghostHistory에도 영구 기록하여 절대 사라지지 않게 유지 + 클립보드 자동 복사
     if (/^\/(진단|diag|debug)$/i.test(trimmedPrompt)) {
-      appendGhostBubble("user", trimmedPrompt);
-      const loadingEl = appendGhostBubble("assistant", "내부 저장소 구조 확인 중...", true);
-      const report = await runStorageDiagnostics(charName);
-      if (loadingEl) loadingEl.remove();
-      appendGhostBubble("assistant", report);
+      isRequesting = true;
+      try {
+        ghostHistory.push({ role: "user", content: trimmedPrompt });
+        saveRoomHistory(targetRoomKey, ghostHistory);
+        appendGhostBubble("user", trimmedPrompt);
+
+        const loadingEl = appendGhostBubble("assistant", "내부 저장소 구조 확인 중...", true);
+        const report = await runStorageDiagnostics(charName);
+        if (loadingEl) loadingEl.remove();
+
+        ghostHistory.push({ role: "assistant", content: report });
+        saveRoomHistory(targetRoomKey, ghostHistory);
+        appendGhostBubble("assistant", report);
+        copyPlainText(report);
+      } finally {
+        isRequesting = false;
+      }
       return;
     }
 
