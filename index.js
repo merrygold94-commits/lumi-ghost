@@ -163,7 +163,6 @@ export function setup(ctx) {
     return true;
   }
 
-  // '/진단' 명령어용 내부 구조 리포트 (다른 확장 개발 시 참고용)
   async function runStorageDiagnostics(charName) {
     const lines = [];
     lines.push(`[진단 리포트 — 대상: ${charName}]`);
@@ -181,70 +180,37 @@ export function setup(ctx) {
             lines.push(`  - ctx.${k}: (${typeof val})`);
           }
         }
-      } else {
-        lines.push(`\n1) ctx: ${typeof ctx}`);
       }
     } catch (e) {
       lines.push(`\n1) ctx 오류: ${e?.message}`);
     }
 
     try {
-      const winKeys = Object.keys(window).filter((k) =>
-        /spindle|lumi|loom|weaver|store|state|db|chat|char|persona|zustand|pinia|redux/i.test(k)
-      );
-      lines.push(`\n2) window 관련 키: ${winKeys.join(", ") || "없음"}`);
-    } catch (_) {}
-
-    try {
-      const lsLines = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (!k || k.startsWith("spindle_ghost_")) continue;
-        if (/key|token|secret|auth/i.test(k)) {
-          lsLines.push(`  - ${k}: (보안 마스킹)`);
-          continue;
-        }
-        const v = localStorage.getItem(k) || "";
-        let preview = `len=${v.length}`;
-        if (v.startsWith("{")) {
-          try {
-            const p = JSON.parse(v);
-            preview += ` keys=[${Object.keys(p).slice(0, 10).join(",")}]`;
-          } catch (_) {}
-        } else if (v.startsWith("[")) {
-          try {
-            const arr = JSON.parse(v);
-            const firstKeys = arr[0] && typeof arr[0] === "object" ? Object.keys(arr[0]).slice(0, 8).join(",") : "";
-            preview += ` arr(${arr.length}) firstKeys=[${firstKeys}]`;
-          } catch (_) {}
-        }
-        lsLines.push(`  - ${k}: ${preview}`);
-      }
-      lines.push(`\n3) localStorage (${lsLines.length}개):\n${lsLines.join("\n") || "  없음"}`);
-    } catch (_) {}
-
-    try {
-      const ssKeys = [];
-      for (let i = 0; i < sessionStorage.length; i++) {
-        const k = sessionStorage.key(i);
-        if (k) ssKeys.push(`${k}(len=${(sessionStorage.getItem(k) || "").length})`);
-      }
-      lines.push(`\n4) sessionStorage: ${ssKeys.join(", ") || "없음"}`);
-    } catch (_) {}
-
-    try {
-      if (typeof ctx?.permissions?.getGranted === "function") {
-        const granted = await ctx.permissions.getGranted();
-        lines.push(`\n5) granted permissions: ${JSON.stringify(granted)}`);
+      if (typeof ctx?.getActiveChat === "function") {
+        const chat = await ctx.getActiveChat();
+        lines.push(`\n2) activeChat keys: ${chat && typeof chat === "object" ? Object.keys(chat).join(", ") : "null"}`);
       }
     } catch (e) {
-      lines.push(`\n5) permissions 확인 오류: ${e?.message}`);
+      lines.push(`\n2) activeChat 오류: ${e?.message}`);
     }
+
+    try {
+      if (ctx?.settings?.core && typeof ctx.settings.core === "object") {
+        lines.push(`\n3) ctx.settings.core keys: ${Object.keys(ctx.settings.core).join(", ")}`);
+      }
+    } catch (_) {}
+
+    try {
+      if (typeof ctx?.state?.list === "function") {
+        const stList = await ctx.state.list();
+        lines.push(`\n4) ctx.state.list(): ${JSON.stringify(stList)}`);
+      }
+    } catch (_) {}
 
     return lines.join("\n");
   }
 
-  // 루미버스(Spindle) 공식 ctx API를 통한 캐릭터 프롬프트 & 페르소나 원문 자동 추출 (요약 제외)
+  // 루미버스(Spindle) 공식 ctx API에서 캐릭터 프롬프트 & 페르소나 원문 전수 추출
   async function fetchSpindleCharacterAndPersona(charNameHint, roomKey) {
     const charSections = [];
     const personaSections = [];
@@ -255,7 +221,26 @@ export function setup(ctx) {
       charSections.push(`[사용자 추가 메모]\n${manualNote}`);
     }
 
+    const formatObjectText = (obj, excludeRegex = /^(id|uuid|avatar|image|thumbnail|icon|createdAt|updatedAt|created_at|updated_at|chatCount|messageCount|tags|summary|summaries|messages)$/i) => {
+      if (!obj || typeof obj !== "object") return "";
+      const out = [];
+      for (const [k, v] of Object.entries(obj)) {
+        if (excludeRegex.test(k)) continue;
+        if (typeof v === "string" && v.trim().length > 0) {
+          out.push(`- ${k}: ${v.trim()}`);
+        } else if (v && typeof v === "object" && !Array.isArray(v)) {
+          for (const [subK, subV] of Object.entries(v)) {
+            if (!excludeRegex.test(subK) && typeof subV === "string" && subV.trim().length > 0) {
+              out.push(`- ${k}.${subK}: ${subV.trim()}`);
+            }
+          }
+        }
+      }
+      return out.join("\n");
+    };
+
     try {
+      // 1. 현재 활성 채팅방 메타데이터 조회
       let activeChat = null;
       if (typeof ctx?.getActiveChat === "function") {
         try {
@@ -265,6 +250,10 @@ export function setup(ctx) {
         }
       }
 
+      if (activeChat && typeof activeChat === "object") {
+        debugNotes.push(`chatKeys=[${Object.keys(activeChat).join(",")}]`);
+      }
+
       const charId =
         activeChat?.characterId ||
         activeChat?.character_id ||
@@ -272,6 +261,7 @@ export function setup(ctx) {
         activeChat?.character?.id ||
         null;
 
+      // 2. 캐릭터 원문 프롬프트 조회 (ctx.characters.get)
       let charObj = activeChat?.character || null;
       if (charId && typeof ctx?.characters?.get === "function") {
         try {
@@ -283,86 +273,93 @@ export function setup(ctx) {
       }
 
       if (charObj && typeof charObj === "object") {
-        const skipFields = new Set([
-          "id", "uuid", "avatar", "image", "thumbnail", "icon", "createdAt", "updatedAt",
-          "created_at", "updated_at", "chatCount", "messageCount", "tags", "summary", "summaries"
-        ]);
-        const cLines = [];
-        for (const [k, v] of Object.entries(charObj)) {
-          if (skipFields.has(k)) continue;
-          if (typeof v === "string" && v.trim().length > 0) {
-            cLines.push(`- ${k}: ${v.trim()}`);
-          } else if (v && typeof v === "object" && !Array.isArray(v)) {
-            for (const [subK, subV] of Object.entries(v)) {
-              if (!skipFields.has(subK) && typeof subV === "string" && subV.trim().length > 0) {
-                cLines.push(`- ${k}.${subK}: ${subV.trim()}`);
-              }
-            }
-          }
-        }
-        if (cLines.length > 0) {
-          charSections.push(`[캐릭터 원문 설정 (${charObj.name || charNameHint})]\n${cLines.join("\n")}`);
+        const cText = formatObjectText(charObj);
+        if (cText) {
+          charSections.push(`[캐릭터 원문 설정 (${charObj.name || charNameHint})]\n${cText}`);
         }
       }
 
-      const personaCandidates = [
-        activeChat?.persona,
-        activeChat?.userPersona,
-        activeChat?.user_persona
-      ];
+      // 3. activeChat 내부에서 페르소나/유저 프로필 관련 필드 전수 탐색
+      const seenPersona = new Set();
+      const addPersonaBlock = (label, rawVal) => {
+        if (!rawVal) return;
+        let text = "";
+        if (typeof rawVal === "string" && rawVal.trim().length > 1) {
+          text = rawVal.trim();
+        } else if (Array.isArray(rawVal) && rawVal.length > 0) {
+          const targetId = activeChat?.personaId || activeChat?.persona_id || activeChat?.userPersonaId;
+          const picked =
+            rawVal.find((x) => x && (x.id === targetId || x.isActive || x.active || x.selected || x.isDefault)) ||
+            rawVal[0];
+          text = formatObjectText(picked);
+        } else if (typeof rawVal === "object") {
+          text = formatObjectText(rawVal);
+        }
+        if (text && !seenPersona.has(text)) {
+          seenPersona.add(text);
+          personaSections.push(label ? `[${label}]\n${text}` : text);
+        }
+      };
+
+      if (activeChat && typeof activeChat === "object") {
+        for (const [k, v] of Object.entries(activeChat)) {
+          if (/persona|user|player|profile|protagonist|self|me/i.test(k) && !/userId|user_id/i.test(k)) {
+            addPersonaBlock(`채팅방 페르소나(${k})`, v);
+          }
+        }
+      }
+
+      // 4. ctx.settings.core 및 ctx.settings.get에서 페르소나 설정 전수 탐색
+      const candidateKeys = new Set([
+        "persona", "personas", "activePersona", "activePersonaId", "defaultPersona",
+        "userPersona", "userPersonas", "userProfile", "profile", "profiles",
+        "user.persona", "user.personas", "user.profile", "chat.persona",
+        "personaName", "personaDescription", "userName", "userDescription"
+      ]);
+
+      try {
+        if (ctx?.settings?.core && typeof ctx.settings.core === "object") {
+          const coreKeys = Object.keys(ctx.settings.core);
+          debugNotes.push(`coreKeys=[${coreKeys.join(",")}]`);
+          for (const ck of coreKeys) {
+            candidateKeys.add(ck);
+          }
+        }
+      } catch (_) {}
 
       if (typeof ctx?.settings?.get === "function") {
-        for (const sKey of ["persona", "personas", "activePersona", "userPersona", "profile"]) {
+        for (const sKey of candidateKeys) {
           try {
             const sVal = await ctx.settings.get(sKey);
-            if (sVal) personaCandidates.push(sVal);
+            if (sVal !== undefined && sVal !== null) {
+              if (/persona|profile|user|player/i.test(sKey)) {
+                addPersonaBlock(`설정(${sKey})`, sVal);
+              } else if (sVal && typeof sVal === "object") {
+                for (const [subK, subV] of Object.entries(sVal)) {
+                  if (/persona|profile|user|player/i.test(subK)) {
+                    addPersonaBlock(`설정(${sKey}.${subK})`, subV);
+                  }
+                }
+              }
+            }
           } catch (_) {}
         }
       }
 
-      const seenPersona = new Set();
-      for (const pItem of personaCandidates) {
-        if (!pItem) continue;
-        if (typeof pItem === "string" && pItem.trim().length > 2) {
-          if (!seenPersona.has(pItem.trim())) {
-            seenPersona.add(pItem.trim());
-            personaSections.push(pItem.trim());
-          }
-        } else if (Array.isArray(pItem)) {
-          const activeOne = pItem.find((x) => x && (x.isActive || x.active || x.selected || x.id === activeChat?.personaId)) || pItem[0];
-          if (activeOne && typeof activeOne === "object") {
-            const pText = Object.entries(activeOne)
-              .filter(([k, v]) => typeof v === "string" && v.trim() && !/id|avatar|image|url|date/i.test(k))
-              .map(([k, v]) => `- ${k}: ${v.trim()}`)
-              .join("\n");
-            if (pText && !seenPersona.has(pText)) {
-              seenPersona.add(pText);
-              personaSections.push(pText);
+      // 5. ctx.state 스토어에서 페르소나 관련 상태 조회
+      try {
+        if (typeof ctx?.state?.list === "function" && typeof ctx?.state?.get === "function") {
+          const stateKeys = await ctx.state.list();
+          if (Array.isArray(stateKeys)) {
+            for (const sk of stateKeys) {
+              if (/persona|profile|user/i.test(String(sk))) {
+                const sv = await ctx.state.get(sk);
+                addPersonaBlock(`상태(${sk})`, sv);
+              }
             }
           }
-        } else if (typeof pItem === "object") {
-          const pText = Object.entries(pItem)
-            .filter(([k, v]) => typeof v === "string" && v.trim() && !/id|avatar|image|url|date/i.test(k))
-            .map(([k, v]) => `- ${k}: ${v.trim()}`)
-            .join("\n");
-          if (pText && !seenPersona.has(pText)) {
-            seenPersona.add(pText);
-            personaSections.push(pText);
-          }
         }
-      }
-
-      if (activeChat && typeof activeChat === "object") {
-        const extraChatPersona = [];
-        for (const [k, v] of Object.entries(activeChat)) {
-          if (/persona|user_?name|user_?desc|user_?prompt|player/i.test(k) && typeof v === "string" && v.trim()) {
-            extraChatPersona.push(`- ${k}: ${v.trim()}`);
-          }
-        }
-        if (extraChatPersona.length > 0) {
-          personaSections.push(extraChatPersona.join("\n"));
-        }
-      }
+      } catch (_) {}
     } catch (err) {
       debugNotes.push(`Spindle API: ${err?.message}`);
     }
@@ -709,7 +706,7 @@ export function setup(ctx) {
           `[Spindle API 연동 상태 — ${charName}]`,
           `- 캐릭터 프롬프트: ${characterPromptText ? `연동됨 (${characterPromptText.length}자)` : "미감지"}`,
           `- 유저 페르소나: ${personaPromptText ? `연동됨 (${personaPromptText.length}자)` : "미감지"}`,
-          debugNotes ? `- 상세 메시지: ${debugNotes}` : ""
+          debugNotes ? `- 구조 정보: ${debugNotes}` : ""
         ].filter(Boolean).join("\n");
 
         ghostHistory.push({ role: "assistant", content: statusMsg });
@@ -888,7 +885,7 @@ export function setup(ctx) {
         <div>
           <div style="font-size:12px; color:#c4b5fd; font-weight:600; margin-bottom:5px;">
             ${escapeHtml(charName)} 방 연동 상태
-            ${hasAutoData ? "<span style='color:#34d399; font-weight:400;'>(Spindle 자동 연동됨)</span>" : "<span style='color:#9ca3af; font-weight:400;'>(추가 메모 가능)</span>"}
+            ${hasAutoData ? "<span style='color:#34d399; font-weight:400;'>(Spindle 자동 연동됨)</span>" : "<span style='color:#fbbf24; font-weight:400;'>(추가 메모 가능)</span>"}
           </div>
           <textarea id="sgh-note-input" rows="3" placeholder="자동 연동 외에 추가로 참고시킬 설정이 있으면 입력하세요." style="
             width:100%; box-sizing:border-box; background:#121118; border:1px solid #374151;
