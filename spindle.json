@@ -1,9 +1,15 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Chat Ghost Mode",
   "identifier": "chat_ghost_mode",
   "author": "User",
-  "description": "Inline Ghost Mode toggle in chat input with dashed-border ghost bubbles, custom model selector, and zero impact on main chat history/summary",
-  "permissions": [],
+  "description": "Inline Ghost Mode toggle with automatic character & persona prompt reading via Spindle API",
+  "permissions": [
+    "chats:read",
+    "characters:read",
+    "messages:read",
+    "settings:read",
+    "worldBooks:read"
+  ],
   "entry_frontend": "index.js"
 }
