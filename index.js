@@ -355,8 +355,9 @@ export function setup(ctx) {
     const cfgBtn = document.getElementById("spindle-ghost-cfg-btn");
 
     if (ghostBtn) {
-      ghostBtn.style.background = isGhostActive ? "rgba(139, 92, 246, 0.28)" : "transparent";
+      ghostBtn.style.background = isGhostActive ? "rgba(139, 92, 246, 0.32)" : "transparent";
       ghostBtn.style.border = isGhostActive ? "1px dashed #a78bfa" : "1px solid transparent";
+      ghostBtn.style.color = isGhostActive ? "#ddd6fe" : "#9ca3af";
     }
     if (cfgBtn) {
       cfgBtn.style.display = isGhostActive ? "inline-flex" : "none";
@@ -443,36 +444,22 @@ export function setup(ctx) {
     );
   }
 
-  // 우측 상단 3개 아이콘의 맨 왼쪽 아이콘 좌표를 기준으로 바로 왼쪽에 fixed 배치
-  function positionTopGhostButtons() {
+  // 채팅 화면일 때만 우측 상단 3개 아이콘 바로 왼쪽 고정 위치에 유령 아이콘 표시
+  function renderTopGhostDock() {
     attachSendInterceptor();
 
-    const topRightSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
-      if (svg.closest("#spindle-ghost-top-dock")) return false;
-      const r = svg.getBoundingClientRect();
-      return (
-        r.width >= 12 &&
-        r.width <= 30 &&
-        r.height >= 12 &&
-        r.height <= 30 &&
-        r.top >= 0 &&
-        r.top <= 68 &&
-        r.left >= window.innerWidth * 0.5
-      );
+    // 하단 채팅 입력창(textarea)이 존재하는 채팅방 화면인지 확인
+    const hasChatInput = Array.from(document.querySelectorAll("textarea")).some((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 120 && r.height > 0 && r.top > window.innerHeight * 0.4;
     });
 
     let dock = document.getElementById("spindle-ghost-top-dock");
 
-    if (topRightSvgs.length < 2) {
+    if (!hasChatInput) {
       if (dock) dock.style.display = "none";
       return;
     }
-
-    topRightSvgs.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    const groupSvgs = topRightSvgs.slice(-3);
-    const firstSvg = groupSvgs[0];
-    const firstRect = firstSvg.getBoundingClientRect();
-    const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
 
     if (!dock) {
       dock = document.createElement("div");
@@ -480,10 +467,10 @@ export function setup(ctx) {
       dock.innerHTML = `
         <button id="spindle-ghost-toggle-btn" type="button" title="고스트 모드 전환" style="
           background: transparent; border: 1px solid transparent; border-radius: 8px;
-          width: 30px; height: 30px; padding: 0; display: inline-flex;
+          color: #9ca3af; width: 32px; height: 32px; padding: 0; display: inline-flex;
           align-items: center; justify-content: center; cursor: pointer;
         ">
-          <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
                fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 10h.01"/><path d="M15 10h.01"/>
             <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"/>
@@ -491,7 +478,7 @@ export function setup(ctx) {
         </button>
         <button id="spindle-ghost-cfg-btn" type="button" title="고스트 모델 설정" style="
           background: transparent; border: none; border-radius: 8px; color: #c4b5fd;
-          width: 26px; height: 30px; padding: 0; display: none;
+          width: 28px; height: 32px; padding: 0; display: none;
           align-items: center; justify-content: center; cursor: pointer;
         ">
           <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
@@ -508,7 +495,6 @@ export function setup(ctx) {
         e.stopPropagation();
         isGhostActive = !isGhostActive;
         syncGhostInputVisuals();
-        positionTopGhostButtons();
       });
 
       dock.querySelector("#spindle-ghost-cfg-btn").addEventListener("click", (e) => {
@@ -518,21 +504,17 @@ export function setup(ctx) {
       });
     }
 
-    const dockWidth = isGhostActive ? 62 : 34;
-    const topCenter = firstRect.top + firstRect.height / 2 - 15;
-    const leftPos = Math.max(8, firstRect.left - dockWidth - 6);
-
+    // 우측 상단 3개 아이콘(목록, 위 화살표, 메뉴) 바로 왼쪽 위치에 항상 고정 표시
     dock.setAttribute(
       "style",
       [
         "position: fixed !important",
-        `top: ${Math.round(topCenter)}px !important`,
-        `left: ${Math.round(leftPos)}px !important`,
-        `color: ${iconColor} !important`,
+        "top: calc(env(safe-area-inset-top, 0px) + 12px) !important",
+        "right: 118px !important",
         "display: inline-flex !important",
         "align-items: center !important",
         "gap: 2px !important",
-        "z-index: 2147483640 !important",
+        "z-index: 2147483645 !important",
         "pointer-events: auto !important"
       ].join(";")
     );
@@ -543,10 +525,9 @@ export function setup(ctx) {
   let timer = null;
   const observer = new MutationObserver(() => {
     clearTimeout(timer);
-    timer = setTimeout(positionTopGhostButtons, 150);
+    timer = setTimeout(renderTopGhostDock, 150);
   });
 
-  positionTopGhostButtons();
+  renderTopGhostDock();
   observer.observe(document.body, { childList: true, subtree: true });
-  window.addEventListener("resize", positionTopGhostButtons);
 }
