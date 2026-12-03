@@ -59,7 +59,6 @@ export function setup(ctx) {
     return textareas[textareas.length - 1] || null;
   }
 
-  // 화자(유저 vs 상대 캐릭터)를 구분해 최근 대화 내역 수집
   function collectRecentChatContext(maxMessages = 14) {
     const messages = [];
     const screenMidX = window.innerWidth / 2;
@@ -105,7 +104,6 @@ export function setup(ctx) {
     return "상대 캐릭터";
   }
 
-  // 실제 스크롤이 일어나는 메시지 리스트 컨테이너 탐색
   function findActualMessageScroller() {
     const candidates = Array.from(document.querySelectorAll("main, div")).filter((el) => {
       if (el.closest("#spindle-ghost-thread")) return false;
@@ -120,7 +118,6 @@ export function setup(ctx) {
     });
 
     if (candidates.length > 0) {
-      // 가장 안쪽(깊이 위치한) 스크롤 컨테이너 우선
       candidates.sort((a, b) => {
         if (a.contains(b)) return 1;
         if (b.contains(a)) return -1;
@@ -482,6 +479,7 @@ export function setup(ctx) {
     }
   }
 
+  // 오직 우측 전송 버튼 터치/클릭 시에만 고스트 메시지 전송 (모바일 키보드 엔터키는 줄바꿈 유지)
   function attachSendInterceptor() {
     if (document.body.dataset.spindleGhostIntercepted === "1") return;
     document.body.dataset.spindleGhostIntercepted = "1";
@@ -550,17 +548,6 @@ export function setup(ctx) {
       (e) => {
         if (!isGhostActive) return;
         executeGhostSubmit(e);
-      },
-      true
-    );
-
-    document.addEventListener(
-      "keydown",
-      (e) => {
-        if (!isGhostActive) return;
-        if (e.key === "Enter" && !e.shiftKey && e.target?.tagName === "TEXTAREA") {
-          executeGhostSubmit(e);
-        }
       },
       true
     );
