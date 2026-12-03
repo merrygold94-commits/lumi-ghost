@@ -186,7 +186,6 @@ export function setup(ctx) {
     return true;
   }
 
-  // API 응답에서 캐릭터/페르소나 필드를 뽑아내는 공통 추출기 (요약 제외)
   function extractPromptFieldsFromPayload(dataObj, charName) {
     const found = [];
     const seen = new Set();
@@ -235,17 +234,18 @@ export function setup(ctx) {
     return found.join("\n\n");
   }
 
-  // 방 진입 시 서버에서 내려받는 캐릭터/페르소나 GET 응답 + LLM 요청 모두 자동 포착
+  // 비표준 커스텀 헤더 없이 본문 문자열로 고스트 요청을 식별하여 CORS 차단 방지
   const origFetch = window.fetch;
   window.fetch = async function (...args) {
     const [resource, config] = args;
     const url = typeof resource === "string" ? resource : resource?.url || "";
-    const isGhostReq = Boolean(config?.headers?.["X-Spindle-Ghost"]);
+    const bodyStr = typeof config?.body === "string" ? config.body : "";
+    const isGhostReq = bodyStr.includes("SPINDLE_GHOST_ASSISTANT_TAG");
 
     try {
-      if (!isGhostReq && config && typeof config.body === "string") {
+      if (!isGhostReq && bodyStr) {
         if (/chat\/completions|generateContent|messages|openrouter|generativelanguage|anthropic|openai/i.test(url)) {
-          const payload = JSON.parse(config.body);
+          const payload = JSON.parse(bodyStr);
           const sysParts = [];
           if (Array.isArray(payload.messages)) {
             for (const m of payload.messages) {
@@ -291,7 +291,6 @@ export function setup(ctx) {
     return response;
   };
 
-  // IndexedDB + Storage + API 포착본을 모두 통합해 캐릭터 프롬프트 & 페르소나 추출 (요약 제외)
   async function extractCharacterAndPersonaInfo(charName, roomKey) {
     const charChunks = [];
     const personaChunks = [];
@@ -744,7 +743,7 @@ export function setup(ctx) {
     const { characterPromptText, personaPromptText } = await extractCharacterAndPersonaInfo(charName, targetRoomKey);
 
     const promptSections = [
-      `당신은 현재 진행 중인 롤플레이 채팅을 밖에서 함께 지켜보는 '고스트 어시스턴트'입니다.`,
+      `[SPINDLE_GHOST_ASSISTANT_TAG] 당신은 현재 진행 중인 롤플레이 채팅을 밖에서 함께 지켜보는 '고스트 어시스턴트'입니다.`,
       `[역할 구분 핵심 규칙 — 절대 혼동 금지]`,
       `1. 지금 당신에게 질문하는 사람(사용자)은 '[유저(플레이어) 발화]'를 직접 조종하는 플레이어입니다.`,
       `2. '[상대 캐릭터(AI) 발화]'는 AI가 연기하는 상대방 캐릭터(${charName})의 서술입니다. 상대 캐릭터의 지문이나 상태창에 여러 인물이 언급되더라도, 플레이어가 조종하는 주인공(유저)과 상대 AI 캐릭터를 절대 뒤바꾸지 마세요.`,
@@ -769,8 +768,7 @@ export function setup(ctx) {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
           "HTTP-Referer": "https://lumiverse.ai",
-          "X-Title": "Lumiverse Ghost Mode",
-          "X-Spindle-Ghost": "1"
+          "X-Title": "Lumiverse Ghost Mode"
         },
         body: JSON.stringify({
           model: cfg.model || "google/gemma-4-26b-a4b-it",
