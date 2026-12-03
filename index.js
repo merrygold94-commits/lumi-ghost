@@ -70,7 +70,19 @@ export function setup(ctx) {
     );
   }
 
+  // 서랍/모달/오버레이가 열려서 채팅 화면이 가려진 상태인지 판별
+  function isDrawerOrOverlayOpen() {
+    const drawerKeywords = ["배경화면", "정규식", "확장 기능", "Search extensions", "EXTENSION SETTINGS"];
+    const bodyText = document.body.innerText || "";
+    let hitCount = 0;
+    for (const kw of drawerKeywords) {
+      if (bodyText.includes(kw)) hitCount++;
+    }
+    return hitCount >= 2;
+  }
+
   function getBottomTextarea() {
+    if (isDrawerOrOverlayOpen()) return null;
     const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
@@ -81,10 +93,9 @@ export function setup(ctx) {
     return textareas[textareas.length - 1] || null;
   }
 
-  // 상단 헤더에서 현재 채팅방 캐릭터 이름 추출
   function detectCharacterNameFromHeader() {
     try {
-      const blacklisted = /^(자료|메뉴|설정|채팅|목록|검색|프로필|추론|프리셋|연결|탐색기|weaver|loom|lumiverse|openrouter|gemini|claude|gpt|gemma)$/i;
+      const blacklisted = /^(자료|메뉴|설정|채팅|목록|검색|프로필|추론|프리셋|연결|탐색기|배경화면|정규식|분기|테마|확장|weaver|loom|lumiverse|openrouter|gemini|claude|gpt|gemma)$/i;
       const topTexts = Array.from(document.querySelectorAll("header *, nav *, div, span, h1, h2, h3, p")).filter((el) => {
         if (el.children.length > 0) return false;
         if (!isElementActuallyVisible(el)) return false;
@@ -116,7 +127,6 @@ export function setup(ctx) {
     return "상대 캐릭터";
   }
 
-  // 현재 채팅방의 고유 키 생성 (URL 경로/파라미터 + 캐릭터 이름)
   function getCurrentRoomKey() {
     const pathPart = `${window.location.pathname || ""}${window.location.search || ""}${window.location.hash || ""}`.trim();
     const charName = detectCharacterNameFromHeader();
@@ -136,12 +146,10 @@ export function setup(ctx) {
   function saveRoomHistory(roomKey, historyList) {
     if (!roomKey) return;
     try {
-      // 최근 40개 메시지까지만 저장하여 용량 과부하 방지
       localStorage.setItem(roomKey, JSON.stringify(historyList.slice(-40)));
     } catch (_) {}
   }
 
-  // 채팅방 전환 감지 시 해당 방의 고스트 기록으로 즉시 교체
   function syncRoomHistoryIfChanged() {
     const currentKey = getCurrentRoomKey();
     if (currentKey === activeRoomKey) return false;
@@ -744,6 +752,7 @@ export function setup(ctx) {
     const existingGhostBtn = document.getElementById("spindle-ghost-toggle-btn");
     const existingCfgBtn = document.getElementById("spindle-ghost-cfg-btn");
 
+    // 채팅 입력창이 없거나 서랍/확장 메뉴가 열린 상태면 버튼 제거
     if (!activeTextarea) {
       if (existingGhostBtn) existingGhostBtn.remove();
       if (existingCfgBtn) existingCfgBtn.remove();
@@ -751,8 +760,11 @@ export function setup(ctx) {
       return;
     }
 
+    // 기존 버튼이 화면 밖에 있거나 서랍 탭 바 안에 잘못 들어갔으면 제거 후 재삽입
     if (existingGhostBtn) {
-      if (isElementActuallyVisible(existingGhostBtn)) {
+      const parentTxt = (existingGhostBtn.parentElement?.innerText || "").trim();
+      const isInsideDrawerTabs = /배경화면|정규식|테마|확장/.test(parentTxt);
+      if (!isInsideDrawerTabs && isElementActuallyVisible(existingGhostBtn)) {
         syncGhostUI();
         return;
       }
@@ -760,18 +772,24 @@ export function setup(ctx) {
       if (existingCfgBtn) existingCfgBtn.remove();
     }
 
+    // 채팅방 우측 상단(화면 오른쪽 끝 영역)의 작은 아이콘만 탐색 (서랍 탭 바 제외)
     const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
       if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
       if (!isElementActuallyVisible(svg)) return false;
+
+      // 아이콘 아래에 텍스트 라벨("배경화면", "테마" 등)이 있는 서랍 탭 버튼 제외
+      const btnParent = svg.closest("button, [role='button'], a");
+      if (btnParent && (btnParent.innerText || "").trim().length > 0) return false;
+
       const r = svg.getBoundingClientRect();
       return (
         r.width >= 12 &&
-        r.width <= 32 &&
+        r.width <= 28 &&
         r.height >= 12 &&
-        r.height <= 32 &&
-        r.top >= 0 &&
-        r.top <= 110 &&
-        r.left >= window.innerWidth * 0.45 &&
+        r.height <= 28 &&
+        r.top >= 4 &&
+        r.top <= 72 &&
+        r.left >= window.innerWidth * 0.55 &&
         r.right <= window.innerWidth
       );
     });
@@ -779,19 +797,23 @@ export function setup(ctx) {
     if (topSvgs.length < 2) return;
 
     topSvgs.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    const rightmostY = topSvgs[topSvgs.length - 1].getBoundingClientRect().top;
+    const rightmostSvg = topSvgs[topSvgs.length - 1];
+    const rightmostR = rightmostSvg.getBoundingClientRect();
+
+    // 맨 오른쪽 아이콘이 화면 우측 끝 근처에 있어야 채팅방 헤더로 인정
+    if (rightmostR.right < window.innerWidth - 65) return;
 
     const sameRowSvgs = topSvgs.filter(
-      (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostY) <= 16
+      (svg) => Math.abs(svg.getBoundingClientRect().top - rightmostR.top) <= 14
     );
-    if (sameRowSvgs.length < 2) return;
+    if (sameRowSvgs.length < 2 || sameRowSvgs.length > 5) return;
 
     const firstSvg = sameRowSvgs[0];
 
     let iconBox = firstSvg;
     while (iconBox.parentElement) {
       const pr = iconBox.parentElement.getBoundingClientRect();
-      if (pr.width > 0 && pr.width <= 56 && pr.height > 0 && pr.height <= 56) {
+      if (pr.width > 0 && pr.width <= 52 && pr.height > 0 && pr.height <= 52) {
         iconBox = iconBox.parentElement;
       } else {
         break;
@@ -799,7 +821,7 @@ export function setup(ctx) {
     }
 
     const parent = iconBox.parentElement;
-    if (!parent || parent.getBoundingClientRect().height > 90) return;
+    if (!parent || parent.getBoundingClientRect().height > 80) return;
 
     const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
 
