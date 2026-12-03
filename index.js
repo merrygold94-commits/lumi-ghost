@@ -3,11 +3,11 @@ export function setup(ctx) {
 
   const DEFAULT_CFG = {
     model: "google/gemini-2.5-flash",
-    customApiKey: "" // 비워두면 루미버스에 저장된 OpenRouter 키를 자동 탐색
+    customApiKey: ""
   };
 
   let isGhostActive = false;
-  let ghostHistory = []; // 현재 세션 고스트 대화 기록 (본편 DB/요약과 완전 분리)
+  let ghostHistory = [];
   let isRequesting = false;
 
   function loadCfg() {
@@ -25,7 +25,7 @@ export function setup(ctx) {
     } catch (_) {}
   }
 
-  // 루미버스 localStorage/sessionStorage에서 OpenRouter API 키 자동 탐색
+  // 루미버스 저장소에서 OpenRouter API 키 자동 탐색
   function findOpenRouterApiKey() {
     const cfg = loadCfg();
     if (cfg.customApiKey && cfg.customApiKey.trim().startsWith("sk-or-")) {
@@ -47,7 +47,7 @@ export function setup(ctx) {
     return "";
   }
 
-  // 본편 채팅 화면에서 최근 대화 내용 읽기 (AI에게 맥락 전달용, 수정은 절대 안 함)
+  // 본편 채팅 화면에서 최근 대화 내용 읽기 (수정·저장 없음)
   function collectRecentChatContext(maxMessages = 14) {
     const messages = [];
     const blocks = Array.from(
@@ -71,7 +71,6 @@ export function setup(ctx) {
     return messages.slice(-maxMessages).join("\n\n---\n\n");
   }
 
-  // 채팅방 상단 캐릭터 이름 추출
   function getCharacterName() {
     try {
       if (document.title) {
@@ -82,12 +81,10 @@ export function setup(ctx) {
     return "캐릭터";
   }
 
-  // 고스트 대화 스레드 컨테이너(점선 말풍선 영역) 확보
   function getOrCreateGhostThread() {
     let thread = document.getElementById("spindle-ghost-thread");
     if (thread) return thread;
 
-    // 본편 메시지 스크롤 영역의 맨 아래(입력창 바로 위)에 부착
     const scrollContainers = Array.from(document.querySelectorAll("main, div")).filter((el) => {
       const st = window.getComputedStyle(el);
       const r = el.getBoundingClientRect();
@@ -155,9 +152,9 @@ export function setup(ctx) {
     );
 
     const headerTag = isUser
-      ? `<div style="font-size:11px; font-weight:700; color:#c4b5fd; margin-bottom:4px;">👻 나 (고스트 질문 · 본편 미반영)</div>`
+      ? `<div style="font-size:11px; font-weight:700; color:#c4b5fd; margin-bottom:4px;">👻 나</div>`
       : `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
-           <span style="font-size:11px; font-weight:700; color:#a78bfa;">👻 고스트 AI 분석</span>
+           <span style="font-size:11px; font-weight:700; color:#a78bfa;">👻 고스트 AI</span>
            <button type="button" class="sgh-clear-btn" style="
              background:transparent; border:none; color:#9ca3af; font-size:11px; cursor:pointer; padding:0 2px;
            ">전체 비우기</button>
@@ -180,7 +177,6 @@ export function setup(ctx) {
     return bubble;
   }
 
-  // OpenRouter 단독 호출 (루미버스 본편과 완전 분리)
   async function sendGhostMessage(userPrompt) {
     if (!userPrompt.trim() || isRequesting) return;
 
@@ -197,7 +193,7 @@ export function setup(ctx) {
     appendGhostBubble("user", userPrompt);
     ghostHistory.push({ role: "user", content: userPrompt });
 
-    const loadingEl = appendGhostBubble("assistant", "대화 맥락을 읽고 분석 중...", true);
+    const loadingEl = appendGhostBubble("assistant", "분석 중...", true);
 
     const cfg = loadCfg();
     const charName = getCharacterName();
@@ -248,7 +244,6 @@ export function setup(ctx) {
     }
   }
 
-  // 고스트 모델 & API 키 설정 미니 모달
   function openGhostSettingsModal() {
     const existing = document.getElementById("spindle-ghost-cfg-modal");
     if (existing) existing.remove();
@@ -353,7 +348,7 @@ export function setup(ctx) {
     });
   }
 
-  // 입력창 스타일 & 상태 업데이트 (고스트 모드 ON/OFF 전환 시 시각적 구분)
+  // 고스트 모드 전환 시 입력창 placeholder에 👻 이모지만 표시
   function syncGhostInputVisuals() {
     const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
       const r = el.getBoundingClientRect();
@@ -378,7 +373,7 @@ export function setup(ctx) {
         if (!textarea.dataset.origPlaceholder) {
           textarea.dataset.origPlaceholder = textarea.placeholder || "메시지 입력...";
         }
-        textarea.placeholder = "👻 고스트 모드: 캐릭터 심리·공략 질문 (본편 저장 X)";
+        textarea.placeholder = "👻";
         if (wrapper) {
           wrapper.style.outline = "1.5px dashed #a78bfa";
           wrapper.style.backgroundColor = "rgba(139, 92, 246, 0.08)";
@@ -395,7 +390,6 @@ export function setup(ctx) {
     }
   }
 
-  // 고스트 모드 활성 시 본편 전송을 가로채고 고스트 전용 API로만 전송
   function attachSendInterceptor() {
     if (document.body.dataset.spindleGhostIntercepted === "1") return;
     document.body.dataset.spindleGhostIntercepted = "1";
@@ -413,12 +407,10 @@ export function setup(ctx) {
       const val = (textarea.value || "").trim();
       if (!val) return;
 
-      // 본편 전송 이벤트 완전 차단
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
 
-      // 입력창 비우기
       const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value");
       if (proto && proto.set) {
         proto.set.call(textarea, "");
@@ -430,7 +422,6 @@ export function setup(ctx) {
       sendGhostMessage(val);
     };
 
-    // 전송 버튼 클릭 가로채기 (캡처링 단계)
     document.addEventListener(
       "click",
       (e) => {
@@ -438,7 +429,6 @@ export function setup(ctx) {
         const btn = e.target?.closest("button");
         if (!btn) return;
         const r = btn.getBoundingClientRect();
-        // 우측 하단 전송 버튼 영역인지 확인
         if (r.top > window.innerHeight * 0.55 && r.left > window.innerWidth * 0.72) {
           handleIntercept(e);
         }
@@ -446,7 +436,6 @@ export function setup(ctx) {
       true
     );
 
-    // PC/외부 키보드 Enter 전송 가로채기
     document.addEventListener(
       "keydown",
       (e) => {
@@ -459,46 +448,53 @@ export function setup(ctx) {
     );
   }
 
-  // 입력창 위 툴바에 유령(👻) 버튼 + 설정(⚙️) 버튼 삽입
-  function injectGhostButtons() {
+  // 우측 상단 3개 아이콘 줄의 '맨 왼쪽 아이콘 바로 앞'에 유령 버튼 삽입
+  function injectTopGhostButtons() {
     attachSendInterceptor();
     if (document.getElementById("spindle-ghost-toggle-btn")) {
       syncGhostInputVisuals();
       return;
     }
 
-    const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
-      const r = el.getBoundingClientRect();
-      return r.width > 120 && r.height > 0 && r.top > window.innerHeight * 0.4;
-    });
-    if (textareas.length === 0) return;
-    const inputRect = textareas[textareas.length - 1].getBoundingClientRect();
-
-    const rowButtons = Array.from(document.querySelectorAll("button")).filter((btn) => {
+    // 화면 상단(top 80px 이내) 우측 영역(화면 절반 오른쪽)에 위치한 버튼들 탐색
+    const topRightButtons = Array.from(document.querySelectorAll("button")).filter((btn) => {
       const r = btn.getBoundingClientRect();
-      if (r.width === 0 || r.height === 0 || r.height > 52) return false;
-      const diffY = inputRect.top - r.bottom;
-      return diffY >= -6 && diffY <= 68;
+      return (
+        r.width > 0 &&
+        r.height > 0 &&
+        r.height <= 48 &&
+        r.top >= 0 &&
+        r.top <= 72 &&
+        r.left >= window.innerWidth * 0.45
+      );
     });
 
-    if (rowButtons.length < 4) return;
-    rowButtons.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    if (topRightButtons.length < 2) return;
 
-    const refBtn = rowButtons[rowButtons.length - 2];
-    const container = refBtn?.parentElement;
+    // X좌표(왼쪽 -> 오른쪽) 정렬 후 우측 상단 3개 아이콘 그룹의 첫 번째(가장 왼쪽) 버튼 선택
+    topRightButtons.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    const targetGroup = topRightButtons.slice(-3);
+    const leftmostTopBtn = targetGroup[0];
+    if (!leftmostTopBtn) return;
+
+    const targetNode =
+      leftmostTopBtn.parentElement && leftmostTopBtn.parentElement.children.length === 1
+        ? leftmostTopBtn.parentElement
+        : leftmostTopBtn;
+    const container = targetNode.parentElement;
     if (!container) return;
 
     const ghostBtn = document.createElement("button");
     ghostBtn.id = "spindle-ghost-toggle-btn";
     ghostBtn.type = "button";
     ghostBtn.title = "고스트 모드 전환";
-    ghostBtn.className = refBtn.className;
-    ghostBtn.style.cssText = refBtn.style.cssText;
+    ghostBtn.className = leftmostTopBtn.className;
+    ghostBtn.style.cssText = leftmostTopBtn.style.cssText;
     ghostBtn.style.display = "inline-flex";
     ghostBtn.style.alignItems = "center";
     ghostBtn.style.justifyContent = "center";
     ghostBtn.innerHTML = `
-      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
+      <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
            fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <path d="M9 10h.01"/><path d="M15 10h.01"/>
         <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"/>
@@ -509,8 +505,8 @@ export function setup(ctx) {
     cfgBtn.id = "spindle-ghost-cfg-btn";
     cfgBtn.type = "button";
     cfgBtn.title = "고스트 모델 설정";
-    cfgBtn.className = refBtn.className;
-    cfgBtn.style.cssText = refBtn.style.cssText;
+    cfgBtn.className = leftmostTopBtn.className;
+    cfgBtn.style.cssText = leftmostTopBtn.style.cssText;
     cfgBtn.style.display = "none";
     cfgBtn.style.alignItems = "center";
     cfgBtn.style.justifyContent = "center";
@@ -535,17 +531,18 @@ export function setup(ctx) {
       openGhostSettingsModal();
     });
 
-    container.appendChild(ghostBtn);
-    container.appendChild(cfgBtn);
+    // 우측 상단 3개 아이콘 중 맨 왼쪽 아이콘의 바로 왼쪽에 삽입
+    container.insertBefore(cfgBtn, targetNode);
+    container.insertBefore(ghostBtn, cfgBtn);
     syncGhostInputVisuals();
   }
 
   let timer = null;
   const observer = new MutationObserver(() => {
     clearTimeout(timer);
-    timer = setTimeout(injectGhostButtons, 200);
+    timer = setTimeout(injectTopGhostButtons, 200);
   });
 
-  injectGhostButtons();
+  injectTopGhostButtons();
   observer.observe(document.body, { childList: true, subtree: true });
 }
