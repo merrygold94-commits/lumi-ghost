@@ -1,15 +1,9 @@
 {
-  "version": "1.1.0",
+  "version": "1.1.1",
   "name": "Chat Ghost Mode",
   "identifier": "chat_ghost_mode",
   "author": "User",
   "description": "Inline Ghost Mode toggle with automatic character & persona prompt reading via Spindle API",
-  "permissions": [
-    "chats:read",
-    "characters:read",
-    "messages:read",
-    "settings:read",
-    "worldBooks:read"
-  ],
+  "permissions": [],
   "entry_frontend": "index.js"
 }
