@@ -12,6 +12,7 @@ export function setup(ctx) {
   let ghostHistory = [];
   let isRequesting = false;
   let lastInterceptAt = 0;
+  let lastToggleAt = 0;
 
   function loadCfg() {
     try {
@@ -71,12 +72,11 @@ export function setup(ctx) {
   }
 
   function getBottomTextarea() {
-    const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
     const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
       if (!isElementInViewport(el)) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 100 && r.height > 0 && r.top > viewH * 0.35;
+      return r.width > 100 && r.height > 0;
     });
     return textareas[textareas.length - 1] || null;
   }
@@ -306,10 +306,8 @@ export function setup(ctx) {
 
   function updateGhostPanelLayout() {
     let panel = document.getElementById("spindle-ghost-panel");
-    const hasChatInput = Boolean(getBottomTextarea());
-    const showPanel = hasChatInput && isGhostActive;
 
-    if (!showPanel) {
+    if (!isGhostActive) {
       if (panel) panel.style.display = "none";
       return panel ? panel.querySelector("#spindle-ghost-thread") : null;
     }
@@ -352,6 +350,7 @@ export function setup(ctx) {
       document.documentElement.appendChild(panel);
 
       panel.querySelector("#sgh-panel-clear").addEventListener("click", (e) => {
+        e.preventDefault();
         e.stopPropagation();
         ghostHistory = [];
         saveRoomHistory(activeRoomKey, ghostHistory);
@@ -359,7 +358,9 @@ export function setup(ctx) {
       });
 
       panel.querySelector("#sgh-panel-hide").addEventListener("click", (e) => {
+        e.preventDefault();
         e.stopPropagation();
+        lastToggleAt = Date.now();
         isGhostActive = false;
         syncGhostUI();
       });
@@ -695,7 +696,13 @@ export function setup(ctx) {
 
     const isSendButtonTarget = (target) => {
       if (!target) return false;
-      if (target.closest("#spindle-ghost-panel") || target.closest("#spindle-ghost-toggle-btn")) return false;
+      if (
+        target.closest("#spindle-ghost-panel") ||
+        target.closest("#spindle-ghost-toggle-btn") ||
+        target.closest("#spindle-ghost-cfg-btn")
+      ) {
+        return false;
+      }
 
       const textarea = getBottomTextarea();
       if (!textarea) return false;
@@ -743,7 +750,6 @@ export function setup(ctx) {
     if (!activeTextarea) {
       if (existingGhostBtn) existingGhostBtn.remove();
       if (existingCfgBtn) existingCfgBtn.remove();
-      updateGhostPanelLayout();
       return;
     }
 
@@ -758,12 +764,10 @@ export function setup(ctx) {
       if (existingCfgBtn) existingCfgBtn.remove();
     }
 
-    // 채팅방 상단 헤더 우측의 아이콘들만 탐색 (서랍 탭 바 제외)
     const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
       if (svg.closest("#spindle-ghost-toggle-btn") || svg.closest("#spindle-ghost-cfg-btn")) return false;
       if (!isElementInViewport(svg)) return false;
 
-      // 아이콘 옆/아래에 글자("배경화면", "테마" 등)가 있는 서랍 탭 버튼 제외
       const btnParent = svg.closest("button, [role='button'], a");
       if (btnParent && (btnParent.innerText || "").trim().length > 0) return false;
 
@@ -805,7 +809,6 @@ export function setup(ctx) {
     const parent = iconBox.parentElement;
     if (!parent || parent.getBoundingClientRect().height > 90) return;
 
-    // 부모 컨테이너가 서랍 탭 바인지 한 번 더 검증
     if (/배경화면|정규식|테마|확장/.test(parent.innerText || "")) return;
 
     const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
@@ -830,7 +833,8 @@ export function setup(ctx) {
         "justify-content: center",
         "vertical-align: middle",
         "cursor: pointer",
-        "flex-shrink: 0"
+        "flex-shrink: 0",
+        "touch-action: manipulation"
       ].join(";")
     );
     ghostBtn.innerHTML = `
@@ -861,7 +865,8 @@ export function setup(ctx) {
         "justify-content: center",
         "vertical-align: middle",
         "cursor: pointer",
-        "flex-shrink: 0"
+        "flex-shrink: 0",
+        "touch-action: manipulation"
       ].join(";")
     );
     cfgBtn.innerHTML = `
@@ -872,9 +877,16 @@ export function setup(ctx) {
       </svg>
     `;
 
+    // 350ms 쿨다운으로 모바일 터치 중복 이벤트(켜졌다 바로 꺼짐) 원천 차단
     ghostBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
+
+      const now = Date.now();
+      if (now - lastToggleAt < 350) return;
+      lastToggleAt = now;
+
       isGhostActive = !isGhostActive;
       syncGhostUI();
     });
@@ -882,6 +894,7 @@ export function setup(ctx) {
     cfgBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       openGhostSettingsModal();
     });
 
