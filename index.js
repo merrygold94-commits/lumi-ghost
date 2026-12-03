@@ -2,7 +2,7 @@ export function setup(ctx) {
   const GHOST_CFG_KEY = "spindle_ghost_mode_cfg_v1";
 
   const DEFAULT_CFG = {
-    model: "google/gemini-2.5-flash",
+    model: "openrouter/free",
     customApiKey: ""
   };
 
@@ -14,7 +14,11 @@ export function setup(ctx) {
   function loadCfg() {
     try {
       const raw = JSON.parse(localStorage.getItem(GHOST_CFG_KEY) || "null");
-      return { ...DEFAULT_CFG, ...(raw || {}) };
+      const merged = { ...DEFAULT_CFG, ...(raw || {}) };
+      if (merged.model === "google/gemma-3-27b-it:free") {
+        merged.model = "openrouter/free";
+      }
+      return merged;
     } catch (_) {
       return { ...DEFAULT_CFG };
     }
@@ -148,6 +152,21 @@ export function setup(ctx) {
       .replace(/\n/g, "<br/>");
   }
 
+  async function copyPlainText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (_) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+  }
+
   function appendGhostBubble(role, text, isTemp = false) {
     const thread = getOrCreateGhostThread();
     const bubble = document.createElement("div");
@@ -174,14 +193,31 @@ export function setup(ctx) {
 
     const headerTag = isUser
       ? `<div style="font-size:11px; font-weight:700; color:#c4b5fd; margin-bottom:4px;">👻 나</div>`
-      : `<div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:5px;">
+      : `<div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:5px;">
            <span style="font-size:11px; font-weight:700; color:#a78bfa;">👻 고스트 AI</span>
-           <button type="button" class="sgh-clear-btn" style="
-             background:transparent; border:none; color:#9ca3af; font-size:11px; cursor:pointer; padding:0 2px;
-           ">전체 비우기</button>
+           <div style="display:flex; align-items:center; gap:8px;">
+             <button type="button" class="sgh-copy-btn" style="
+               background:transparent; border:none; color:#c4b5fd; font-size:11px; cursor:pointer; padding:0 2px;
+             ">복사</button>
+             <button type="button" class="sgh-clear-btn" style="
+               background:transparent; border:none; color:#9ca3af; font-size:11px; cursor:pointer; padding:0 2px;
+             ">전체 비우기</button>
+           </div>
          </div>`;
 
     bubble.innerHTML = `${headerTag}<div>${escapeHtml(text)}</div>`;
+
+    const copyBtn = bubble.querySelector(".sgh-copy-btn");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        copyPlainText(text);
+        copyBtn.textContent = "복사됨!";
+        setTimeout(() => {
+          copyBtn.textContent = "복사";
+        }, 1200);
+      });
+    }
 
     const clearBtn = bubble.querySelector(".sgh-clear-btn");
     if (clearBtn) {
@@ -238,7 +274,7 @@ export function setup(ctx) {
           "X-Title": "Lumiverse Ghost Mode"
         },
         body: JSON.stringify({
-          model: cfg.model || "google/gemini-2.5-flash",
+          model: cfg.model || "openrouter/free",
           messages: [
             { role: "system", content: systemInstruction },
             ...ghostHistory.slice(-8)
@@ -309,20 +345,20 @@ export function setup(ctx) {
 
         <div>
           <div style="font-size:12px; color:#c4b5fd; font-weight:600; margin-bottom:6px;">사용할 OpenRouter 모델 ID</div>
-          <input id="sgh-model-input" type="text" value="${cfg.model}" placeholder="예: google/gemini-2.5-flash" style="
+          <input id="sgh-model-input" type="text" value="${cfg.model}" placeholder="예: openrouter/free" style="
             width:100%; box-sizing:border-box; background:#121118; border:1px solid #374151;
             border-radius:10px; padding:10px 12px; color:#fff; font-size:13px; outline:none;
           " />
           <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">
+            <button type="button" class="sgh-preset-model" data-m="openrouter/free" style="
+              background:#262436; border:1px solid #3f3d56; border-radius:7px; color:#6ee7b7; font-size:11px; padding:4px 8px; cursor:pointer;
+            ">openrouter/free (무료)</button>
             <button type="button" class="sgh-preset-model" data-m="google/gemini-2.5-flash" style="
               background:#262436; border:1px solid #3f3d56; border-radius:7px; color:#ddd6fe; font-size:11px; padding:4px 8px; cursor:pointer;
             ">gemini-2.5-flash (초저가)</button>
-            <button type="button" class="sgh-preset-model" data-m="google/gemma-3-27b-it:free" style="
-              background:#262436; border:1px solid #3f3d56; border-radius:7px; color:#6ee7b7; font-size:11px; padding:4px 8px; cursor:pointer;
-            ">gemma-3-27b:free (무료)</button>
-            <button type="button" class="sgh-preset-model" data-m="google/gemini-3-flash-preview" style="
+            <button type="button" class="sgh-preset-model" data-m="google/gemma-3-27b-it" style="
               background:#262436; border:1px solid #3f3d56; border-radius:7px; color:#ddd6fe; font-size:11px; padding:4px 8px; cursor:pointer;
-            ">gemini-3-flash</button>
+            ">gemma-3-27b-it</button>
           </div>
         </div>
 
@@ -358,7 +394,7 @@ export function setup(ctx) {
     modal.querySelector("#sgh-cfg-save").addEventListener("click", (e) => {
       e.stopPropagation();
       saveCfg({
-        model: modelInput.value.trim() || "google/gemini-2.5-flash",
+        model: modelInput.value.trim() || "openrouter/free",
         customApiKey: keyInput.value.trim()
       });
       modal.remove();
@@ -407,7 +443,6 @@ export function setup(ctx) {
     }
   }
 
-  // 모바일 touchstart / pointerdown / click / submit 모두 가로채 본편 RP 전송 원천 차단
   function attachSendInterceptor() {
     if (document.body.dataset.spindleGhostIntercepted === "1") return;
     document.body.dataset.spindleGhostIntercepted = "1";
@@ -420,14 +455,12 @@ export function setup(ctx) {
 
       const val = (textarea.value || "").trim();
 
-      // 이벤트 전파 즉시 차단
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
 
       if (!val) return true;
 
-      // pointerdown -> touchend -> click 연속 중복 호출 방지
       const now = Date.now();
       if (now - lastInterceptAt < 400) return true;
       lastInterceptAt = now;
@@ -455,7 +488,6 @@ export function setup(ctx) {
       if (!btn) return false;
       const bRect = btn.getBoundingClientRect();
 
-      // 입력창과 같은 가로줄에 있고 입력창 오른쪽 끝에 붙어 있는 전송 버튼 판별
       const sameRow = Math.abs(bRect.top + bRect.height / 2 - (tRect.top + tRect.height / 2)) < 45;
       const onRightSide = bRect.left >= tRect.right - 15;
       return sameRow && onRightSide;
