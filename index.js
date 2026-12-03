@@ -357,7 +357,7 @@ export function setup(ctx) {
     if (ghostBtn) {
       ghostBtn.style.background = isGhostActive ? "rgba(139, 92, 246, 0.32)" : "transparent";
       ghostBtn.style.border = isGhostActive ? "1px dashed #a78bfa" : "1px solid transparent";
-      ghostBtn.style.color = isGhostActive ? "#ddd6fe" : "#9ca3af";
+      ghostBtn.style.color = isGhostActive ? "#ddd6fe" : "currentColor";
     }
     if (cfgBtn) {
       cfgBtn.style.display = isGhostActive ? "inline-flex" : "none";
@@ -444,90 +444,137 @@ export function setup(ctx) {
     );
   }
 
-  // 채팅 화면일 때만 우측 상단 3개 아이콘 바로 왼쪽 고정 위치에 유령 아이콘 표시
-  function renderTopGhostDock() {
+  // 우측 상단 3개 아이콘의 가로 flex 헤더 바를 찾아 맨 왼쪽 아이콘 바로 앞에 직접 삽입
+  function injectIntoTopHeader() {
     attachSendInterceptor();
+    if (document.getElementById("spindle-ghost-toggle-btn")) {
+      syncGhostInputVisuals();
+      return;
+    }
 
-    // 하단 채팅 입력창(textarea)이 존재하는 채팅방 화면인지 확인
+    // 채팅 입력창이 있는 채팅방 화면에서만 실행
     const hasChatInput = Array.from(document.querySelectorAll("textarea")).some((el) => {
       const r = el.getBoundingClientRect();
       return r.width > 120 && r.height > 0 && r.top > window.innerHeight * 0.4;
     });
+    if (!hasChatInput) return;
 
-    let dock = document.getElementById("spindle-ghost-top-dock");
+    // 상단(Y: 0~110px) 우측 절반에 있는 모든 작은 아이콘 버튼/클릭 요소 수집
+    const topIcons = Array.from(document.querySelectorAll("button, [role='button']")).filter((el) => {
+      if (el.id === "spindle-ghost-toggle-btn" || el.id === "spindle-ghost-cfg-btn") return false;
+      const r = el.getBoundingClientRect();
+      return (
+        r.width >= 18 &&
+        r.width <= 56 &&
+        r.height >= 18 &&
+        r.height <= 56 &&
+        r.top >= 0 &&
+        r.top <= 110 &&
+        r.left >= window.innerWidth * 0.45 &&
+        el.querySelector("svg")
+      );
+    });
 
-    if (!hasChatInput) {
-      if (dock) dock.style.display = "none";
-      return;
-    }
+    if (topIcons.length < 2) return;
 
-    if (!dock) {
-      dock = document.createElement("div");
-      dock.id = "spindle-ghost-top-dock";
-      dock.innerHTML = `
-        <button id="spindle-ghost-toggle-btn" type="button" title="고스트 모드 전환" style="
-          background: transparent; border: 1px solid transparent; border-radius: 8px;
-          color: #9ca3af; width: 32px; height: 32px; padding: 0; display: inline-flex;
-          align-items: center; justify-content: center; cursor: pointer;
-        ">
-          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
-               fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 10h.01"/><path d="M15 10h.01"/>
-            <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"/>
-          </svg>
-        </button>
-        <button id="spindle-ghost-cfg-btn" type="button" title="고스트 모델 설정" style="
-          background: transparent; border: none; border-radius: 8px; color: #c4b5fd;
-          width: 28px; height: 32px; padding: 0; display: none;
-          align-items: center; justify-content: center; cursor: pointer;
-        ">
-          <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
-               fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3"/>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-          </svg>
-        </button>
-      `;
-      document.documentElement.appendChild(dock);
+    // 같은 가로줄(Y좌표 차이 14px 이내)에 모여 있는 아이콘 그룹 찾기
+    topIcons.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    const rightmost = topIcons[topIcons.length - 1];
+    const rightY = rightmost.getBoundingClientRect().top;
 
-      dock.querySelector("#spindle-ghost-toggle-btn").addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        isGhostActive = !isGhostActive;
-        syncGhostInputVisuals();
-      });
-
-      dock.querySelector("#spindle-ghost-cfg-btn").addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        openGhostSettingsModal();
-      });
-    }
-
-    // 우측 상단 3개 아이콘(목록, 위 화살표, 메뉴) 바로 왼쪽 위치에 항상 고정 표시
-    dock.setAttribute(
-      "style",
-      [
-        "position: fixed !important",
-        "top: calc(env(safe-area-inset-top, 0px) + 12px) !important",
-        "right: 118px !important",
-        "display: inline-flex !important",
-        "align-items: center !important",
-        "gap: 2px !important",
-        "z-index: 2147483645 !important",
-        "pointer-events: auto !important"
-      ].join(";")
+    const sameRowIcons = topIcons.filter(
+      (el) => Math.abs(el.getBoundingClientRect().top - rightY) <= 14
     );
+    if (sameRowIcons.length < 2) return;
 
+    // 우측 상단 3개 아이콘 중 맨 왼쪽 아이콘 선택
+    const leftmostIcon = sameRowIcons[0];
+
+    // 맨 왼쪽 아이콘의 부모 중 '높이 80px 이하의 가로 정렬(flex-row) 컨테이너'만 안전하게 탐색
+    let targetChild = leftmostIcon;
+    let headerRow = leftmostIcon.parentElement;
+
+    for (let depth = 0; depth < 3 && headerRow; depth++) {
+      const st = window.getComputedStyle(headerRow);
+      const hr = headerRow.getBoundingClientRect();
+      const isRowFlex =
+        (st.display === "flex" || st.display === "inline-flex") &&
+        st.flexDirection !== "column" &&
+        hr.height > 0 &&
+        hr.height <= 80;
+
+      if (isRowFlex && headerRow.children.length >= 2) {
+        break;
+      }
+      targetChild = headerRow;
+      headerRow = headerRow.parentElement;
+    }
+
+    if (!headerRow || headerRow.getBoundingClientRect().height > 80) return;
+
+    const ghostBtn = document.createElement("button");
+    ghostBtn.id = "spindle-ghost-toggle-btn";
+    ghostBtn.type = "button";
+    ghostBtn.title = "고스트 모드 전환";
+    ghostBtn.className = leftmostIcon.className;
+    ghostBtn.style.cssText = leftmostIcon.style.cssText;
+    ghostBtn.style.display = "inline-flex";
+    ghostBtn.style.alignItems = "center";
+    ghostBtn.style.justifyContent = "center";
+    ghostBtn.style.borderRadius = "8px";
+    ghostBtn.style.flexShrink = "0";
+    ghostBtn.innerHTML = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+           fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9 10h.01"/><path d="M15 10h.01"/>
+        <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"/>
+      </svg>
+    `;
+
+    const cfgBtn = document.createElement("button");
+    cfgBtn.id = "spindle-ghost-cfg-btn";
+    cfgBtn.type = "button";
+    cfgBtn.title = "고스트 모델 설정";
+    cfgBtn.className = leftmostIcon.className;
+    cfgBtn.style.cssText = leftmostIcon.style.cssText;
+    cfgBtn.style.display = "none";
+    cfgBtn.style.alignItems = "center";
+    cfgBtn.style.justifyContent = "center";
+    cfgBtn.style.borderRadius = "8px";
+    cfgBtn.style.color = "#c4b5fd";
+    cfgBtn.style.flexShrink = "0";
+    cfgBtn.innerHTML = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
+           fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+      </svg>
+    `;
+
+    ghostBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      isGhostActive = !isGhostActive;
+      syncGhostInputVisuals();
+    });
+
+    cfgBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openGhostSettingsModal();
+    });
+
+    headerRow.insertBefore(cfgBtn, targetChild);
+    headerRow.insertBefore(ghostBtn, cfgBtn);
     syncGhostInputVisuals();
   }
 
   let timer = null;
   const observer = new MutationObserver(() => {
     clearTimeout(timer);
-    timer = setTimeout(renderTopGhostDock, 150);
+    timer = setTimeout(injectIntoTopHeader, 200);
   });
 
-  renderTopGhostDock();
+  injectIntoTopHeader();
   observer.observe(document.body, { childList: true, subtree: true });
 }
