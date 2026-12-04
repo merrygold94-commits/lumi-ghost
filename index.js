@@ -188,31 +188,35 @@ export function setup(ctx) {
     try {
       if (typeof ctx?.state?.list === "function") {
         const stList = await ctx.state.list();
-        lines.push(`\n2) ctx.state.list(): ${JSON.stringify(stList)}`);
+        lines.push(`\n2) ctx.state.list() 상세 (${Array.isArray(stList) ? stList.length : 0}개):`);
+        if (Array.isArray(stList)) {
+          stList.forEach((item, idx) => {
+            if (item && typeof item === "object") {
+              const nameTag = item.key || item.name || item.id || item.scope || `item_${idx}`;
+              lines.push(`  - [${nameTag}] keys=[${Object.keys(item).join(",")}]`);
+            } else {
+              lines.push(`  - ${String(item)}`);
+            }
+          });
+        }
       }
     } catch (e) {
       lines.push(`\n2) ctx.state.list 오류: ${e?.message}`);
     }
 
     try {
-      if (window.nanostoresGlobal) {
-        lines.push(`\n3) nanostoresGlobal keys: ${Object.keys(window.nanostoresGlobal).join(", ")}`);
-      }
-    } catch (_) {}
-
-    try {
       if (typeof ctx?.getActiveChat === "function") {
         const chat = await ctx.getActiveChat();
-        lines.push(`\n4) activeChat: ${JSON.stringify(chat)}`);
+        lines.push(`\n3) activeChat: ${JSON.stringify(chat)}`);
       }
     } catch (e) {
-      lines.push(`\n4) activeChat 오류: ${e?.message}`);
+      lines.push(`\n3) activeChat 오류: ${e?.message}`);
     }
 
     return lines.join("\n");
   }
 
-  // 루미버스(Spindle) 공식 API + 전역 스토어에서 캐릭터 프롬프트 & 유저 페르소나 추출
+  // 루미버스(Spindle) 공식 API + ctx.state 30개 상태 객체 전수 탐색으로 캐릭터 프롬프트 & 유저 페르소나 추출
   async function fetchSpindleCharacterAndPersona(charNameHint, roomKey) {
     const charSections = [];
     const personaSections = [];
@@ -272,7 +276,6 @@ export function setup(ctx) {
         }
       }
 
-      const chatId = activeChat?.chatId || activeChat?.id || null;
       const charId = activeChat?.characterId || activeChat?.character_id || null;
 
       // 2. 캐릭터 원문 프롬프트 조회 (ctx.characters.get)
@@ -292,70 +295,60 @@ export function setup(ctx) {
         }
       }
 
-      // 3. ctx.chats.getMessages(chatId)의 반환값 구조 확인 (메시지 메타/페르소나 포함 여부)
-      if (chatId && typeof ctx?.chats?.getMessages === "function") {
+      // 3. ctx.state.list()가 반환하는 30개 상태 객체 배열 전수 탐색
+      const stateItemLabels = [];
+      let activePersonaId = null;
+
+      if (typeof ctx?.state?.list === "function") {
         try {
-          const msgRes = await ctx.chats.getMessages(chatId);
-          if (msgRes && typeof msgRes === "object" && !Array.isArray(msgRes)) {
-            debugNotes.push(`getMessagesKeys=[${Object.keys(msgRes).join(",")}]`);
-            for (const [k, v] of Object.entries(msgRes)) {
-              if (/persona|user|player|profile/i.test(k)) {
-                addPersonaBlock(`채팅 메시지 메타(${k})`, v);
-              }
-            }
-          } else if (Array.isArray(msgRes) && msgRes.length > 0 && typeof msgRes[0] === "object") {
-            const firstMsgKeys = Object.keys(msgRes[0]).filter((k) => !/content|text|id|created|updated|role/i.test(k));
-            if (firstMsgKeys.length > 0) {
-              debugNotes.push(`msgExtraKeys=[${firstMsgKeys.join(",")}]`);
-            }
-            for (const [k, v] of Object.entries(msgRes[0])) {
-              if (/persona|user|player|profile/i.test(k) && !/userId|user_id/i.test(k)) {
-                addPersonaBlock(`메시지 화자 정보(${k})`, v);
-              }
-            }
-          }
-        } catch (_) {}
-      }
+          const stateList = await ctx.state.list();
+          if (Array.isArray(stateList)) {
+            for (const item of stateList) {
+              if (typeof item === "string") {
+                stateItemLabels.push(item);
+                if (/persona|profile|user/i.test(item) && typeof ctx?.state?.get === "function") {
+                  const sv = await ctx.state.get(item);
+                  addPersonaBlock(`상태(${item})`, sv);
+                }
+              } else if (item && typeof item === "object") {
+                const label = String(item.key || item.name || item.id || item.namespace || "");
+                if (label) stateItemLabels.push(label);
 
-      // 4. ctx.state.list() 및 ctx.state.get() 전수 탐색
-      try {
-        if (typeof ctx?.state?.list === "function" && typeof ctx?.state?.get === "function") {
-          const stateKeys = await ctx.state.list();
-          if (Array.isArray(stateKeys) && stateKeys.length > 0) {
-            debugNotes.push(`stateKeys=[${stateKeys.join(",")}]`);
-            for (const sk of stateKeys) {
-              if (/persona|profile|user|player/i.test(String(sk))) {
-                const sv = await ctx.state.get(sk);
-                addPersonaBlock(`상태(${sk})`, sv);
-              }
-            }
-          }
-        }
-      } catch (_) {}
+                const itemJson = JSON.stringify(item);
+                if (/persona|profile|user/i.test(itemJson) && !/api|token|secret|password/i.test(label)) {
+                  const inner = item.value !== undefined ? item.value : item.state !== undefined ? item.state : item.data !== undefined ? item.data : item;
+                  if (typeof inner === "string" && /active|default|selected/i.test(label)) {
+                    activePersonaId = inner.trim();
+                  } else if (Array.isArray(inner) && activePersonaId) {
+                    const matched = inner.find((x) => x && x.id === activePersonaId);
+                    addPersonaBlock(`활성 페르소나(${label || "persona"})`, matched || inner);
+                  } else {
+                    addPersonaBlock(`유저 페르소나(${label || "persona"})`, inner);
+                  }
+                }
 
-      // 5. window.nanostoresGlobal 전역 스토어에서 페르소나 아톰 탐색
-      try {
-        if (window.nanostoresGlobal && typeof window.nanostoresGlobal === "object") {
-          const nsKeys = Object.keys(window.nanostoresGlobal);
-          debugNotes.push(`nanoKeys=[${nsKeys.slice(0, 15).join(",")}]`);
-          for (const nk of nsKeys) {
-            const store = window.nanostoresGlobal[nk];
-            const val = typeof store?.get === "function" ? store.get() : store;
-            if (!val) continue;
-            if (/persona|profile|user/i.test(nk)) {
-              addPersonaBlock(`스토어(${nk})`, val);
-            } else if (typeof val === "object" && !Array.isArray(val)) {
-              for (const [subK, subV] of Object.entries(val)) {
-                if (/persona|profile|user/i.test(subK) && !/userId|user_id/i.test(subK)) {
-                  addPersonaBlock(`스토어(${nk}.${subK})`, subV);
+                // 키 이름만 객체에 있고 값은 ctx.state.get(...)으로 꺼내야 하는 경우
+                if (label && /persona|profile|user/i.test(label) && !/api|token|secret/i.test(label) && typeof ctx?.state?.get === "function") {
+                  try {
+                    const fetched = await ctx.state.get(label);
+                    if (fetched !== undefined && fetched !== null) {
+                      addPersonaBlock(`유저 페르소나(${label})`, fetched);
+                    }
+                  } catch (_) {}
                 }
               }
             }
           }
+        } catch (e) {
+          debugNotes.push(`state.list: ${e?.message}`);
         }
-      } catch (_) {}
+      }
 
-      // 6. ctx.settings.get() 일반 네임스페이스 조회
+      if (stateItemLabels.length > 0) {
+        debugNotes.push(`stateLabels=[${stateItemLabels.join(",")}]`);
+      }
+
+      // 4. ctx.settings.get() 일반 네임스페이스 조회
       if (typeof ctx?.settings?.get === "function") {
         for (const sKey of ["persona", "personas", "activePersona", "userPersona", "userProfile", "profile"]) {
           try {
@@ -538,7 +531,30 @@ export function setup(ctx) {
 
     thread.innerHTML = "";
     if (ghostHistory.length === 0) {
-      thread.innerHTML = `<div id="sgh-empty-hint" style="font-size:12px; color:#9ca3af; text-align:center; padding:8px 0;">${escapeHtml(charName)} 전용 고스트 모드입니다. 아래 입력창에 질문을 입력해 보세요.</div>`;
+      thread.innerHTML = `
+        <div id="sgh-empty-hint" style="display:flex; flex-direction:column; align-items:center; gap:8px; padding:6px 0;">
+          <div style="font-size:12px; color:#9ca3af; text-align:center;">
+            ${escapeHtml(charName)} 전용 고스트 모드입니다. 아래 입력창에 질문을 입력해 보세요.
+          </div>
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:center;">
+            <span style="font-size:11px; color:#6b7280;">명령어:</span>
+            <button type="button" class="sgh-cmd-chip" data-cmd="/연동확인" style="
+              background:rgba(139, 92, 246, 0.16); border:1px dashed rgba(167, 139, 250, 0.5);
+              border-radius:999px; color:#c4b5fd; font-size:11px; padding:3px 9px; cursor:pointer;
+            ">/연동확인</button>
+            <button type="button" class="sgh-cmd-chip" data-cmd="/진단" style="
+              background:rgba(139, 92, 246, 0.16); border:1px dashed rgba(167, 139, 250, 0.5);
+              border-radius:999px; color:#c4b5fd; font-size:11px; padding:3px 9px; cursor:pointer;
+            ">/진단</button>
+          </div>
+        </div>
+      `;
+      thread.querySelectorAll(".sgh-cmd-chip").forEach((chip) => {
+        chip.addEventListener("click", (e) => {
+          e.stopPropagation();
+          sendGhostMessage(chip.dataset.cmd);
+        });
+      });
       return;
     }
 
