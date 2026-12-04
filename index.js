@@ -188,8 +188,20 @@ export function setup(ctx) {
     try {
       if (typeof ctx?.settings?.core?.list === "function") {
         const coreList = await ctx.settings.core.list();
-        const keys = Array.isArray(coreList) ? coreList : Object.keys(coreList || {});
-        lines.push(`\n2) settings.core.list(): ${keys.join(", ")}`);
+        lines.push(`\n2) settings.core.list() 상세:`);
+        if (Array.isArray(coreList)) {
+          coreList.forEach((item, idx) => {
+            if (item && typeof item === "object") {
+              const nameTag = item.key || item.name || item.id || `item_${idx}`;
+              const keys = Object.keys(item).join(",");
+              lines.push(`  - [${nameTag}] keys=[${keys}]`);
+            } else {
+              lines.push(`  - ${String(item)}`);
+            }
+          });
+        } else {
+          lines.push(`  ${JSON.stringify(coreList).slice(0, 600)}`);
+        }
       }
     } catch (e) {
       lines.push(`\n2) settings.core.list 오류: ${e?.message}`);
@@ -314,6 +326,7 @@ export function setup(ctx) {
       };
 
       if (chatMeta && typeof chatMeta === "object") {
+        debugNotes.push(`chatMetaKeys=[${Object.keys(chatMeta).join(",")}]`);
         for (const [k, v] of Object.entries(chatMeta)) {
           if (/persona|user|player|profile|protagonist/i.test(k) && !/userId|user_id|personaId|persona_id/i.test(k)) {
             addPersonaBlock(`채팅방 페르소나(${k})`, v);
@@ -321,32 +334,8 @@ export function setup(ctx) {
         }
       }
 
-      // 4. ctx.settings.core.list()로 루미버스 코어 설정 전체 키를 전수 조회해 페르소나 추출
-      let coreAllKeys = [];
-      if (typeof ctx?.settings?.core?.list === "function") {
-        try {
-          const listed = await ctx.settings.core.list();
-          if (Array.isArray(listed)) {
-            coreAllKeys = listed;
-          } else if (listed && typeof listed === "object") {
-            coreAllKeys = Object.keys(listed);
-            // list() 자체가 key-value 맵을 반환한 경우 즉시 값 탐색
-            for (const [k, v] of Object.entries(listed)) {
-              if (/persona|profile|user|player/i.test(k)) {
-                addPersonaBlock(`코어 설정(${k})`, v);
-              }
-            }
-          }
-        } catch (e) {
-          debugNotes.push(`core.list: ${e?.message}`);
-        }
-      }
-
-      if (coreAllKeys.length > 0) {
-        debugNotes.push(`allCoreKeys=[${coreAllKeys.join(",")}]`);
-      }
-
       const readSetting = async (key) => {
+        if (!key || typeof key !== "string") return null;
         if (typeof ctx?.settings?.core?.get === "function") {
           try {
             const v = await ctx.settings.core.get(key);
@@ -362,31 +351,83 @@ export function setup(ctx) {
         return null;
       };
 
-      // 코어 설정에서 페르소나 목록(personas) 및 활성 ID(activePersonaId 등) 매칭
+      // 4. ctx.settings.core.list()가 반환하는 객체 배열/키 목록에서 페르소나 데이터 추출
+      const extractedCoreNames = [];
       let activePersonaIdFromCore = roomPersonaId;
-      for (const k of coreAllKeys) {
-        if (/active.*persona|default.*persona|selected.*persona/i.test(k)) {
-          const idVal = await readSetting(k);
-          if (typeof idVal === "string" && idVal.trim()) {
-            activePersonaIdFromCore = idVal.trim();
+
+      if (typeof ctx?.settings?.core?.list === "function") {
+        try {
+          const listed = await ctx.settings.core.list();
+          if (Array.isArray(listed)) {
+            for (const item of listed) {
+              if (typeof item === "string") {
+                extractedCoreNames.push(item);
+                if (/persona|profile|user/i.test(item)) {
+                  const val = await readSetting(item);
+                  addPersonaBlock(`코어 설정(${item})`, val);
+                }
+              } else if (item && typeof item === "object") {
+                const keyName = String(item.key || item.name || item.id || item.settingKey || "");
+                if (keyName) extractedCoreNames.push(keyName);
+
+                const itemStr = JSON.stringify(item);
+                if (/persona|profile|user/i.test(itemStr) && !/api|token|secret|password/i.test(keyName)) {
+                  const innerVal = item.value !== undefined ? item.value : item.data !== undefined ? item.data : item;
+                  if (typeof innerVal === "string" && /active|default|selected/i.test(keyName)) {
+                    activePersonaIdFromCore = innerVal.trim();
+                  } else if (Array.isArray(innerVal) && activePersonaIdFromCore) {
+                    const matched = innerVal.find((x) => x && x.id === activePersonaIdFromCore);
+                    addPersonaBlock(`활성 유저 페르소나(${keyName || "persona"})`, matched || innerVal);
+                  } else {
+                    addPersonaBlock(`유저 페르소나(${keyName || "persona"})`, innerVal);
+                  }
+                }
+
+                // 키 이름만 객체에 들어 있고 실제 값은 get(keyName)으로 가져와야 하는 경우
+                if (keyName && /persona|profile|user/i.test(keyName) && !/api|token|secret/i.test(keyName)) {
+                  const fetchedVal = await readSetting(keyName);
+                  if (fetchedVal !== null) {
+                    if (Array.isArray(fetchedVal) && activePersonaIdFromCore) {
+                      const matched = fetchedVal.find((x) => x && x.id === activePersonaIdFromCore);
+                      addPersonaBlock(`활성 유저 페르소나(${keyName})`, matched || fetchedVal);
+                    } else {
+                      addPersonaBlock(`유저 페르소나(${keyName})`, fetchedVal);
+                    }
+                  }
+                }
+              }
+            }
+          } else if (listed && typeof listed === "object") {
+            for (const [k, v] of Object.entries(listed)) {
+              extractedCoreNames.push(k);
+              if (/persona|profile|user/i.test(k)) {
+                addPersonaBlock(`코어 설정(${k})`, v);
+              }
+            }
           }
+        } catch (e) {
+          debugNotes.push(`core.list: ${e?.message}`);
         }
       }
 
-      for (const k of coreAllKeys) {
-        if (/persona|profile|user/i.test(k) && !/api|key|token|theme|font|color|model/i.test(k)) {
-          const val = await readSetting(k);
-          if (!val) continue;
-          if (Array.isArray(val) && activePersonaIdFromCore) {
-            const matched = val.find((x) => x && x.id === activePersonaIdFromCore);
-            if (matched) {
-              addPersonaBlock(`활성 유저 페르소나(${k})`, matched);
-              continue;
+      if (extractedCoreNames.length > 0) {
+        debugNotes.push(`coreSettingNames=[${extractedCoreNames.join(",")}]`);
+      }
+
+      // 5. ctx.state 스토어에서 페르소나 관련 상태 조회
+      try {
+        if (typeof ctx?.state?.list === "function" && typeof ctx?.state?.get === "function") {
+          const stateKeys = await ctx.state.list();
+          if (Array.isArray(stateKeys)) {
+            for (const sk of stateKeys) {
+              if (/persona|profile|user/i.test(String(sk))) {
+                const sv = await ctx.state.get(sk);
+                addPersonaBlock(`상태(${sk})`, sv);
+              }
             }
           }
-          addPersonaBlock(`유저 페르소나(${k})`, val);
         }
-      }
+      } catch (_) {}
     } catch (err) {
       debugNotes.push(`Spindle API: ${err?.message}`);
     }
