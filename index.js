@@ -8,6 +8,7 @@ export function setup(ctx) {
   const GHOST_CFG_KEY = "spindle_ghost_mode_cfg_v1";
   const GHOST_HIST_PREFIX = "spindle_ghost_hist_v1_";
   const GHOST_NOTE_PREFIX = "spindle_ghost_note_v1_";
+  const GHOST_PERSONA_CACHE_KEY = "spindle_ghost_persona_cache_v1";
 
   const DEFAULT_CFG = {
     model: "google/gemma-4-26b-a4b-it",
@@ -55,6 +56,24 @@ export function setup(ctx) {
   function saveRoomNote(roomKey, noteText) {
     try {
       localStorage.setItem(getRoomNoteKey(roomKey), (noteText || "").trim());
+    } catch (_) {}
+  }
+
+  function loadPersonaCache() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(GHOST_PERSONA_CACHE_KEY) || "{}");
+      return raw && typeof raw === "object" ? raw : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function savePersonaToCache(personaId, text) {
+    if (!personaId || !text || text.length < 4) return;
+    try {
+      const cache = loadPersonaCache();
+      cache[personaId] = text.slice(0, 4500);
+      localStorage.setItem(GHOST_PERSONA_CACHE_KEY, JSON.stringify(cache));
     } catch (_) {}
   }
 
@@ -163,6 +182,76 @@ export function setup(ctx) {
     return true;
   }
 
+  const formatObjectText = (obj, excludeRegex = /^(id|uuid|avatar|image|thumbnail|icon|createdAt|updatedAt|created_at|updated_at|chatCount|messageCount|tags|summary|summaries|messages|key|scope|type|schema|readonly|writable|avatarImageId|userId|user_id)$/i) => {
+    if (!obj || typeof obj !== "object") return "";
+    const out = [];
+    for (const [k, v] of Object.entries(obj)) {
+      if (excludeRegex.test(k)) continue;
+      if (typeof v === "string" && v.trim().length > 0) {
+        out.push(`- ${k}: ${v.trim()}`);
+      } else if (v && typeof v === "object" && !Array.isArray(v)) {
+        for (const [subK, subV] of Object.entries(v)) {
+          if (!excludeRegex.test(subK) && typeof subV === "string" && subV.trim().length > 0) {
+            out.push(`- ${k}.${subK}: ${subV.trim()}`);
+          }
+        }
+      }
+    }
+    return out.join("\n");
+  };
+
+  // 루미버스 백엔드 API 응답(페르소나 목록/단건 조회)을 자동 포착해 캐시 저장 (커스텀 헤더 미사용으로 CORS 안전)
+  function scanJsonForPersonas(node, depth = 0) {
+    if (!node || typeof node !== "object" || depth > 5) return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < Math.min(node.length, 60); i++) {
+        scanJsonForPersonas(node[i], depth + 1);
+      }
+      return;
+    }
+
+    const idVal = node.id || node.personaId || node.persona_id;
+    const descVal = node.description || node.prompt || node.bio || node.persona || node.content || node.appearance || node.personality;
+    const nameVal = node.name || node.title || node.displayName;
+
+    if (typeof idVal === "string" && idVal.length >= 16 && typeof descVal === "string" && descVal.trim().length >= 4) {
+      const formatted = formatObjectText(node);
+      if (formatted) {
+        savePersonaToCache(idVal, formatted);
+      }
+    } else if (typeof idVal === "string" && idVal.length >= 16 && typeof nameVal === "string" && nameVal.trim().length >= 1 && ("isDefault" in node || "avatarImageId" in node || "persona" in node)) {
+      const formatted = formatObjectText(node);
+      if (formatted) {
+        savePersonaToCache(idVal, formatted);
+      }
+    }
+
+    for (const v of Object.values(node)) {
+      if (v && typeof v === "object") {
+        scanJsonForPersonas(v, depth + 1);
+      }
+    }
+  }
+
+  const origFetch = window.fetch;
+  window.fetch = async function (...args) {
+    const response = await origFetch.apply(this, args);
+    try {
+      const url = typeof args[0] === "string" ? args[0] : args[0]?.url || "";
+      if (response && response.ok && !url.includes("openrouter.ai")) {
+        const ct = response.headers?.get("content-type") || "";
+        if (ct.includes("application/json")) {
+          response
+            .clone()
+            .json()
+            .then((jsonData) => scanJsonForPersonas(jsonData, 0))
+            .catch(() => {});
+        }
+      }
+    } catch (_) {}
+    return response;
+  };
+
   async function runStorageDiagnostics(charName) {
     const lines = [];
     lines.push(`[진단 리포트 — 대상: ${charName}]`);
@@ -180,15 +269,18 @@ export function setup(ctx) {
     }
 
     try {
-      if (ctx && typeof ctx === "object") {
-        lines.push(`\n3) ctx keys: ${Object.keys(ctx).join(", ")}`);
+      if (ctx?.display && typeof ctx.display === "object") {
+        lines.push(`\n3) ctx.display keys: ${Object.keys(ctx.display).join(", ")}`);
+      }
+      if (ctx?.characters && typeof ctx.characters === "object") {
+        lines.push(`4) ctx.characters keys: ${Object.keys(ctx.characters).join(", ")}`);
       }
     } catch (_) {}
 
     return lines.join("\n");
   }
 
-  // 루미버스(Spindle) 공식 API에서 캐릭터 프롬프트 & 실제 유저 페르소나 원문 추출
+  // 루미버스(Spindle) 공식 API + display 표현식 + 캐시에서 캐릭터 프롬프트 & 유저 페르소나 추출
   async function fetchSpindleCharacterAndPersona(charNameHint, roomKey) {
     const charSections = [];
     const personaSections = [];
@@ -198,24 +290,6 @@ export function setup(ctx) {
     if (manualNote) {
       charSections.push(`[사용자 추가 메모]\n${manualNote}`);
     }
-
-    const formatObjectText = (obj, excludeRegex = /^(id|uuid|avatar|image|thumbnail|icon|createdAt|updatedAt|created_at|updated_at|chatCount|messageCount|tags|summary|summaries|messages|key|scope|type|schema|readonly|writable)$/i) => {
-      if (!obj || typeof obj !== "object") return "";
-      const out = [];
-      for (const [k, v] of Object.entries(obj)) {
-        if (excludeRegex.test(k)) continue;
-        if (typeof v === "string" && v.trim().length > 0) {
-          out.push(`- ${k}: ${v.trim()}`);
-        } else if (v && typeof v === "object" && !Array.isArray(v)) {
-          for (const [subK, subV] of Object.entries(v)) {
-            if (!excludeRegex.test(subK) && typeof subV === "string" && subV.trim().length > 0) {
-              out.push(`- ${k}.${subK}: ${subV.trim()}`);
-            }
-          }
-        }
-      }
-      return out.join("\n");
-    };
 
     try {
       // 1. 현재 활성 채팅방 메타데이터 조회
@@ -247,7 +321,7 @@ export function setup(ctx) {
         }
       }
 
-      // 3. persona.activeId 및 chat.active를 통해 실제 페르소나 데이터 탐색
+      // 3. 활성 페르소나 ID 확인 (persona.activeId)
       let activePersonaId = null;
       let chatActiveState = null;
 
@@ -269,14 +343,10 @@ export function setup(ctx) {
       if (resolvedPersonaId) {
         debugNotes.push(`activePersonaId=${resolvedPersonaId}`);
       }
-      if (chatActiveState && typeof chatActiveState === "object") {
-        debugNotes.push(`chatActiveKeys=[${Object.keys(chatActiveState).join(",")}]`);
-      }
 
       const seenPersona = new Set();
       const addRealPersona = (label, candidate) => {
         if (!candidate) return;
-        // state 메타데이터 객체({ key: "persona.activeId", ... })는 제외하고 실제 페르소나 본문만 채택
         if (typeof candidate === "object" && !Array.isArray(candidate) && ("key" in candidate) && ("scope" in candidate || "writable" in candidate)) {
           return;
         }
@@ -297,62 +367,63 @@ export function setup(ctx) {
         }
       };
 
-      // chat.active 안에 직접 페르소나 객체가 들어있는 경우
-      if (chatActiveState && typeof chatActiveState === "object") {
-        for (const [k, v] of Object.entries(chatActiveState)) {
-          if (/persona|user|player|profile/i.test(k) && !/Id$|_id$/i.test(k)) {
-            addRealPersona(`현재 방 페르소나(${k})`, v);
-          }
+      // 경로 A: 로컬 포착 캐시에서 resolvedPersonaId 조회
+      if (resolvedPersonaId) {
+        const cache = loadPersonaCache();
+        if (cache[resolvedPersonaId]) {
+          addRealPersona("유저 페르소나 원문", cache[resolvedPersonaId]);
         }
       }
 
-      // ctx.state.list()의 모든 키 값을 실제로 get()하여 페르소나 본문 탐색
-      if (typeof ctx?.state?.list === "function" && typeof ctx?.state?.get === "function") {
+      // 경로 B: ctx.characters.get(resolvedPersonaId) 시도 (동일 엔티티 테이블인 경우)
+      if (personaSections.length === 0 && resolvedPersonaId && typeof ctx?.characters?.get === "function") {
         try {
-          const stateList = await ctx.state.list();
-          if (Array.isArray(stateList)) {
-            for (const item of stateList) {
-              const sKey = typeof item === "string" ? item : item?.key || item?.name || item?.id || "";
-              if (!sKey || /setting:|ui\.|connections\.|worldInfo\.|loom\./i.test(sKey)) continue;
-              const val = await ctx.state.get(sKey);
-              if (!val) continue;
-
-              if (/persona|profile|user/i.test(sKey)) {
-                addRealPersona(`유저 페르소나(${sKey})`, val);
-              } else if (resolvedPersonaId && JSON.stringify(val).includes(resolvedPersonaId)) {
-                addRealPersona(`유저 페르소나(${sKey})`, val);
-              }
-            }
+          const maybePersona = await ctx.characters.get(resolvedPersonaId);
+          if (maybePersona && typeof maybePersona === "object") {
+            addRealPersona("유저 페르소나 원문", maybePersona);
           }
         } catch (_) {}
       }
 
-      // resolvedPersonaId를 직접 키로 조회 (예: persona:<id>, personas:<id>)
-      if (resolvedPersonaId && typeof ctx?.state?.get === "function") {
-        for (const pKey of [
-          `persona.${resolvedPersonaId}`,
-          `persona:${resolvedPersonaId}`,
-          `personas.${resolvedPersonaId}`,
-          "personas",
-          "persona.list",
-          "persona.items",
-          "persona.active"
-        ]) {
-          try {
-            const pVal = await ctx.state.get(pKey);
-            if (pVal) addRealPersona(`유저 페르소나(${pKey})`, pVal);
-          } catch (_) {}
-        }
+      // 경로 C: ctx.display.setExpression으로 루미버스 매크로({{user}}, {{persona}} 등) 직접 평가
+      if (personaSections.length === 0 && typeof ctx?.display?.setExpression === "function") {
+        try {
+          const exprKeys = ["{{user}}", "{{persona}}", "{{persona_description}}", "{{user_description}}"];
+          const evaluated = [];
+          for (const expr of exprKeys) {
+            try {
+              const res = await ctx.display.setExpression(expr);
+              if (typeof res === "string" && res.trim() && res.trim() !== expr && !res.includes("{{")) {
+                evaluated.push(`- ${expr}: ${res.trim()}`);
+              }
+            } catch (_) {}
+          }
+          if (evaluated.length > 0) {
+            addRealPersona("유저 페르소나 매크로", evaluated.join("\n"));
+          }
+        } catch (_) {}
       }
 
-      // ctx.settings.get()에서도 동일하게 조회
-      if (typeof ctx?.settings?.get === "function") {
-        for (const sKey of ["personas", "persona", "activePersona", "userPersona", "userProfile", "profile"]) {
-          try {
-            const sVal = await ctx.settings.get(sKey);
-            if (sVal) addRealPersona(`설정 페르소나(${sKey})`, sVal);
-          } catch (_) {}
-        }
+      // 경로 D: 루미버스 프론트엔드 설정 화면/프로필 DOM이나 페이지 데이터에 페르소나 정보가 있는 경우
+      if (personaSections.length === 0 && resolvedPersonaId) {
+        try {
+          for (const store of [localStorage, sessionStorage]) {
+            for (let i = 0; i < store.length; i++) {
+              const k = store.key(i);
+              if (!k || k.startsWith("spindle_ghost_") || /api|key|token/i.test(k)) continue;
+              const raw = store.getItem(k) || "";
+              if (raw.includes(resolvedPersonaId)) {
+                try {
+                  scanJsonForPersonas(JSON.parse(raw), 0);
+                } catch (_) {}
+              }
+            }
+          }
+          const refreshedCache = loadPersonaCache();
+          if (refreshedCache[resolvedPersonaId]) {
+            addRealPersona("유저 페르소나 원문", refreshedCache[resolvedPersonaId]);
+          }
+        } catch (_) {}
       }
     } catch (err) {
       debugNotes.push(`Spindle API: ${err?.message}`);
@@ -382,7 +453,6 @@ export function setup(ctx) {
       parent = parent.parentElement;
     }
 
-    // 항상 레이아웃 뷰포트(window.innerHeight) 기준으로 하단 입력창 바로 위(8px 간격)에 밀착
     const bottomFromLayout = Math.max(68, Math.round(layoutH - dockTop + 8));
     return Math.min(bottomFromLayout, Math.round(layoutH * 0.55));
   }
@@ -780,7 +850,7 @@ export function setup(ctx) {
     const systemInstruction = promptSections.join("\n");
 
     try {
-      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      const res = await origFetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1072,7 +1142,6 @@ export function setup(ctx) {
   document.addEventListener("submit", onCaptureSubmit, true);
 
   function injectIntoTopHeader() {
-    // 방 전환/재렌더링 시에도 매번 입력창 점선 스타일 및 패널 위치를 최신 DOM 기준으로 동기화
     syncGhostUI();
 
     const existingBtn = document.getElementById("spindle-ghost-toggle-btn");
@@ -1200,7 +1269,7 @@ export function setup(ctx) {
       <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
            fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="12" r="3"/>
-        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
       </svg>
     `;
 
@@ -1247,6 +1316,7 @@ export function setup(ctx) {
   window.__spindleGhostCleanup = () => {
     clearTimeout(timer);
     observer.disconnect();
+    window.fetch = origFetch;
     interceptEvents.forEach((evtType) => {
       document.removeEventListener(evtType, onCaptureTouchOrClick, true);
     });
