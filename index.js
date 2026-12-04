@@ -21,6 +21,7 @@ export function setup(ctx) {
   let isRequesting = false;
   let lastInterceptAt = 0;
   let lastToggleAt = 0;
+  let settleTimers = [];
 
   function loadCfg() {
     try {
@@ -98,13 +99,27 @@ export function setup(ctx) {
     return "";
   }
 
+  // 현재 뷰포트 안에 실제로 표시 중인 하단 채팅 입력창만 정확히 선택
   function getBottomTextarea() {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
     const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
+      if (el.offsetParent === null && window.getComputedStyle(el).position !== "fixed") return false;
       const r = el.getBoundingClientRect();
-      return r.width > 120 && r.height > 0 && r.top > window.innerHeight * 0.35;
+      return (
+        r.width > 120 &&
+        r.height > 0 &&
+        r.top > vh * 0.4 &&
+        r.bottom <= vh + 10 &&
+        r.left >= -5 &&
+        r.right <= vw + 5
+      );
     });
-    return textareas[textareas.length - 1] || null;
+    if (textareas.length === 0) return null;
+    // 화면 가장 아래에 위치한 입력창을 선택
+    textareas.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    return textareas[textareas.length - 1];
   }
 
   function detectCharacterNameFromHeader() {
@@ -172,6 +187,16 @@ export function setup(ctx) {
     } catch (_) {}
   }
 
+  function scheduleSettleSync() {
+    settleTimers.forEach((id) => clearTimeout(id));
+    settleTimers = [120, 350, 700].map((delay) =>
+      setTimeout(() => {
+        applyTextareaGhostStyle(getBottomTextarea());
+        updateGhostPanelLayout();
+      }, delay)
+    );
+  }
+
   function syncRoomHistoryIfChanged() {
     const currentKey = getCurrentRoomKey();
     if (currentKey === activeRoomKey) return false;
@@ -179,6 +204,7 @@ export function setup(ctx) {
     activeRoomKey = currentKey;
     ghostHistory = loadRoomHistory(activeRoomKey);
     renderAllGhostHistory();
+    scheduleSettleSync();
     return true;
   }
 
@@ -230,7 +256,6 @@ export function setup(ctx) {
     }
   }
 
-  // Response.prototype.json 후킹으로 미리 바인딩된 fetch 호출의 응답까지 모두 포착
   const origResponseJson = Response.prototype.json;
   Response.prototype.json = async function (...args) {
     const data = await origResponseJson.apply(this, args);
@@ -243,7 +268,6 @@ export function setup(ctx) {
     return data;
   };
 
-  // 동일 출처 백엔드 페르소나 엔드포인트에서 activePersonaId 직접 조회 시도
   async function tryFetchBackendPersonaById(personaId) {
     if (!personaId) return "";
     const endpoints = [
@@ -301,7 +325,6 @@ export function setup(ctx) {
     return lines.join("\n");
   }
 
-  // 루미버스(Spindle) 공식 API + 백엔드 페르소나 조회 + 캐시 통합 추출
   async function fetchSpindleCharacterAndPersona(charNameHint, roomKey) {
     const charSections = [];
     const personaSections = [];
@@ -313,7 +336,6 @@ export function setup(ctx) {
     }
 
     try {
-      // 1. 현재 활성 채팅방 메타데이터 조회
       let activeChat = null;
       if (typeof ctx?.getActiveChat === "function") {
         try {
@@ -325,7 +347,6 @@ export function setup(ctx) {
 
       const charId = activeChat?.characterId || activeChat?.character_id || null;
 
-      // 2. 캐릭터 원문 프롬프트 조회 (ctx.characters.get)
       let charObj = null;
       if (charId && typeof ctx?.characters?.get === "function") {
         try {
@@ -342,7 +363,6 @@ export function setup(ctx) {
         }
       }
 
-      // 3. 활성 페르소나 ID 확인 (persona.activeId)
       let activePersonaId = null;
       let chatActiveState = null;
 
@@ -388,7 +408,6 @@ export function setup(ctx) {
         }
       };
 
-      // 경로 A: 로컬 포착 캐시 조회
       if (resolvedPersonaId) {
         const cache = loadPersonaCache();
         if (cache[resolvedPersonaId]) {
@@ -396,7 +415,6 @@ export function setup(ctx) {
         }
       }
 
-      // 경로 B: 캐시에 없으면 동일 출처 백엔드 페르소나 엔드포인트에서 직접 조회
       if (personaSections.length === 0 && resolvedPersonaId) {
         const fetchedPersona = await tryFetchBackendPersonaById(resolvedPersonaId);
         if (fetchedPersona) {
@@ -404,7 +422,6 @@ export function setup(ctx) {
         }
       }
 
-      // 경로 C: ctx.characters.get(resolvedPersonaId) 시도
       if (personaSections.length === 0 && resolvedPersonaId && typeof ctx?.characters?.get === "function") {
         try {
           const maybePersona = await ctx.characters.get(resolvedPersonaId);
@@ -424,25 +441,32 @@ export function setup(ctx) {
     };
   }
 
+  // 하단 입력 독 바로 위 좌표를 계산 (방 전환 시 화면 중간으로 붕 뜨는 현상 방지)
   function getPanelBottomPx() {
     const layoutH = window.innerHeight;
     const textarea = getBottomTextarea();
-    if (!textarea) return 110;
+    if (!textarea) return 112;
 
     const tRect = textarea.getBoundingClientRect();
+    if (tRect.top < layoutH * 0.55) {
+      return 112;
+    }
+
     let dockTop = tRect.top;
     let parent = textarea.parentElement;
 
     for (let i = 0; i < 4 && parent; i++) {
       const pr = parent.getBoundingClientRect();
-      if (pr.height >= 52 && pr.height <= 220 && pr.top <= dockTop && pr.top > layoutH * 0.35) {
+      if (pr.height >= 48 && pr.height <= 190 && pr.top <= dockTop && pr.top >= layoutH * 0.58) {
         dockTop = pr.top;
       }
       parent = parent.parentElement;
     }
 
-    const bottomFromLayout = Math.max(68, Math.round(layoutH - dockTop + 8));
-    return Math.min(bottomFromLayout, Math.round(layoutH * 0.55));
+    const bottomFromLayout = Math.max(72, Math.round(layoutH - dockTop + 8));
+    // 입력창이 1~2줄일 때는 최대 210px 이하로 제한해 화면 중앙 침범 차단
+    const maxSafeBottom = tRect.height <= 90 ? 210 : Math.round(layoutH * 0.45);
+    return Math.min(bottomFromLayout, maxSafeBottom);
   }
 
   async function collectRecentChatContext(maxMessages = 14) {
@@ -698,7 +722,7 @@ export function setup(ctx) {
 
     const viewH = window.innerHeight;
     const bottomOffset = getPanelBottomPx();
-    const maxH = Math.max(120, Math.min(Math.round(viewH * 0.46), viewH - bottomOffset - 68));
+    const maxH = Math.max(120, Math.min(Math.round(viewH * 0.44), viewH - bottomOffset - 68));
 
     panel.setAttribute(
       "style",
@@ -1010,26 +1034,36 @@ export function setup(ctx) {
   }
 
   function applyTextareaGhostStyle(textarea) {
-    if (!textarea) return;
-    const wrapper = textarea.parentElement;
-    if (isGhostActive) {
-      if (textarea.placeholder !== "👻") {
-        if (!textarea.dataset.origPlaceholder) {
-          textarea.dataset.origPlaceholder = textarea.placeholder || "메시지 입력...";
+    // 현재 화면의 모든 하단 입력창에 대해 활성/비활성 스타일 동기화
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const allBottomInputs = Array.from(document.querySelectorAll("textarea")).filter((el) => {
+      if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-ghost-cfg-modal")) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 120 && r.height > 0 && r.top > vh * 0.4 && r.left >= -5 && r.right <= vw + 5;
+    });
+
+    for (const ta of allBottomInputs) {
+      const wrapper = ta.parentElement;
+      if (isGhostActive) {
+        if (ta.placeholder !== "👻") {
+          if (!ta.dataset.origPlaceholder) {
+            ta.dataset.origPlaceholder = ta.placeholder || "메시지 입력...";
+          }
+          ta.placeholder = "👻";
         }
-        textarea.placeholder = "👻";
-      }
-      if (wrapper) {
-        wrapper.style.outline = "1.5px dashed #a78bfa";
-        wrapper.style.backgroundColor = "rgba(139, 92, 246, 0.08)";
-      }
-    } else {
-      if (textarea.dataset.origPlaceholder && textarea.placeholder === "👻") {
-        textarea.placeholder = textarea.dataset.origPlaceholder;
-      }
-      if (wrapper) {
-        wrapper.style.outline = "";
-        wrapper.style.backgroundColor = "";
+        if (wrapper) {
+          wrapper.style.outline = "1.5px dashed #a78bfa";
+          wrapper.style.backgroundColor = "rgba(139, 92, 246, 0.08)";
+        }
+      } else {
+        if (ta.dataset.origPlaceholder && ta.placeholder === "👻") {
+          ta.placeholder = ta.dataset.origPlaceholder;
+        }
+        if (wrapper) {
+          wrapper.style.outline = "";
+          wrapper.style.backgroundColor = "";
+        }
       }
     }
   }
@@ -1306,6 +1340,7 @@ export function setup(ctx) {
 
   window.__spindleGhostCleanup = () => {
     clearTimeout(timer);
+    settleTimers.forEach((id) => clearTimeout(id));
     observer.disconnect();
     Response.prototype.json = origResponseJson;
     interceptEvents.forEach((evtType) => {
