@@ -69,7 +69,7 @@ export function setup(ctx) {
   }
 
   function savePersonaToCache(personaId, text) {
-    if (!personaId || !text || text.length < 4) return;
+    if (!personaId || !text || text.length < 2) return;
     try {
       const cache = loadPersonaCache();
       cache[personaId] = text.slice(0, 4500);
@@ -200,57 +200,81 @@ export function setup(ctx) {
     return out.join("\n");
   };
 
-  // 루미버스 백엔드 API 응답(페르소나 목록/단건 조회)을 자동 포착해 캐시 저장 (커스텀 헤더 미사용으로 CORS 안전)
-  function scanJsonForPersonas(node, depth = 0) {
+  function scanJsonForPersonas(node, depth = 0, targetId = null) {
     if (!node || typeof node !== "object" || depth > 5) return;
     if (Array.isArray(node)) {
-      for (let i = 0; i < Math.min(node.length, 60); i++) {
-        scanJsonForPersonas(node[i], depth + 1);
+      for (let i = 0; i < Math.min(node.length, 80); i++) {
+        scanJsonForPersonas(node[i], depth + 1, targetId);
       }
       return;
     }
 
     const idVal = node.id || node.personaId || node.persona_id;
-    const descVal = node.description || node.prompt || node.bio || node.persona || node.content || node.appearance || node.personality;
+    const isTargetMatch = targetId && idVal === targetId;
+    const descVal = node.description || node.prompt || node.bio || node.persona || node.content || node.appearance || node.personality || node.note;
     const nameVal = node.name || node.title || node.displayName;
 
-    if (typeof idVal === "string" && idVal.length >= 16 && typeof descVal === "string" && descVal.trim().length >= 4) {
-      const formatted = formatObjectText(node);
-      if (formatted) {
-        savePersonaToCache(idVal, formatted);
-      }
-    } else if (typeof idVal === "string" && idVal.length >= 16 && typeof nameVal === "string" && nameVal.trim().length >= 1 && ("isDefault" in node || "avatarImageId" in node || "persona" in node)) {
-      const formatted = formatObjectText(node);
-      if (formatted) {
-        savePersonaToCache(idVal, formatted);
+    if (typeof idVal === "string" && idVal.length >= 16) {
+      if (isTargetMatch || typeof descVal === "string" || (typeof nameVal === "string" && ("isDefault" in node || "avatarImageId" in node || "persona" in node))) {
+        const formatted = formatObjectText(node);
+        if (formatted) {
+          savePersonaToCache(idVal, formatted);
+        }
       }
     }
 
     for (const v of Object.values(node)) {
       if (v && typeof v === "object") {
-        scanJsonForPersonas(v, depth + 1);
+        scanJsonForPersonas(v, depth + 1, targetId);
       }
     }
   }
 
-  const origFetch = window.fetch;
-  window.fetch = async function (...args) {
-    const response = await origFetch.apply(this, args);
+  // Response.prototype.json 후킹으로 미리 바인딩된 fetch 호출의 응답까지 모두 포착
+  const origResponseJson = Response.prototype.json;
+  Response.prototype.json = async function (...args) {
+    const data = await origResponseJson.apply(this, args);
     try {
-      const url = typeof args[0] === "string" ? args[0] : args[0]?.url || "";
-      if (response && response.ok && !url.includes("openrouter.ai")) {
-        const ct = response.headers?.get("content-type") || "";
-        if (ct.includes("application/json")) {
-          response
-            .clone()
-            .json()
-            .then((jsonData) => scanJsonForPersonas(jsonData, 0))
-            .catch(() => {});
-        }
+      const url = this.url || "";
+      if (!url.includes("openrouter.ai") && data && typeof data === "object") {
+        scanJsonForPersonas(data, 0, null);
       }
     } catch (_) {}
-    return response;
+    return data;
   };
+
+  // 동일 출처 백엔드 페르소나 엔드포인트에서 activePersonaId 직접 조회 시도
+  async function tryFetchBackendPersonaById(personaId) {
+    if (!personaId) return "";
+    const endpoints = [
+      `/api/personas/${encodeURIComponent(personaId)}`,
+      `/api/personas`,
+      `/api/user/personas`,
+      `/api/v1/personas/${encodeURIComponent(personaId)}`,
+      `/api/v1/personas`
+    ];
+
+    for (const ep of endpoints) {
+      try {
+        const res = await fetch(ep, {
+          method: "GET",
+          credentials: "same-origin",
+          headers: { Accept: "application/json" }
+        });
+        if (!res.ok) continue;
+        const ct = res.headers.get("content-type") || "";
+        if (!ct.includes("application/json")) continue;
+
+        const data = await res.json();
+        scanJsonForPersonas(data, 0, personaId);
+        const cache = loadPersonaCache();
+        if (cache[personaId]) {
+          return cache[personaId];
+        }
+      } catch (_) {}
+    }
+    return "";
+  }
 
   async function runStorageDiagnostics(charName) {
     const lines = [];
@@ -269,18 +293,15 @@ export function setup(ctx) {
     }
 
     try {
-      if (ctx?.display && typeof ctx.display === "object") {
-        lines.push(`\n3) ctx.display keys: ${Object.keys(ctx.display).join(", ")}`);
-      }
-      if (ctx?.characters && typeof ctx.characters === "object") {
-        lines.push(`4) ctx.characters keys: ${Object.keys(ctx.characters).join(", ")}`);
+      if (ctx?.tokens && typeof ctx.tokens === "object") {
+        lines.push(`\n3) ctx.tokens keys: ${Object.keys(ctx.tokens).join(", ")}`);
       }
     } catch (_) {}
 
     return lines.join("\n");
   }
 
-  // 루미버스(Spindle) 공식 API + display 표현식 + 캐시에서 캐릭터 프롬프트 & 유저 페르소나 추출
+  // 루미버스(Spindle) 공식 API + 백엔드 페르소나 조회 + 캐시 통합 추출
   async function fetchSpindleCharacterAndPersona(charNameHint, roomKey) {
     const charSections = [];
     const personaSections = [];
@@ -367,7 +388,7 @@ export function setup(ctx) {
         }
       };
 
-      // 경로 A: 로컬 포착 캐시에서 resolvedPersonaId 조회
+      // 경로 A: 로컬 포착 캐시 조회
       if (resolvedPersonaId) {
         const cache = loadPersonaCache();
         if (cache[resolvedPersonaId]) {
@@ -375,53 +396,20 @@ export function setup(ctx) {
         }
       }
 
-      // 경로 B: ctx.characters.get(resolvedPersonaId) 시도 (동일 엔티티 테이블인 경우)
+      // 경로 B: 캐시에 없으면 동일 출처 백엔드 페르소나 엔드포인트에서 직접 조회
+      if (personaSections.length === 0 && resolvedPersonaId) {
+        const fetchedPersona = await tryFetchBackendPersonaById(resolvedPersonaId);
+        if (fetchedPersona) {
+          addRealPersona("유저 페르소나 원문", fetchedPersona);
+        }
+      }
+
+      // 경로 C: ctx.characters.get(resolvedPersonaId) 시도
       if (personaSections.length === 0 && resolvedPersonaId && typeof ctx?.characters?.get === "function") {
         try {
           const maybePersona = await ctx.characters.get(resolvedPersonaId);
           if (maybePersona && typeof maybePersona === "object") {
             addRealPersona("유저 페르소나 원문", maybePersona);
-          }
-        } catch (_) {}
-      }
-
-      // 경로 C: ctx.display.setExpression으로 루미버스 매크로({{user}}, {{persona}} 등) 직접 평가
-      if (personaSections.length === 0 && typeof ctx?.display?.setExpression === "function") {
-        try {
-          const exprKeys = ["{{user}}", "{{persona}}", "{{persona_description}}", "{{user_description}}"];
-          const evaluated = [];
-          for (const expr of exprKeys) {
-            try {
-              const res = await ctx.display.setExpression(expr);
-              if (typeof res === "string" && res.trim() && res.trim() !== expr && !res.includes("{{")) {
-                evaluated.push(`- ${expr}: ${res.trim()}`);
-              }
-            } catch (_) {}
-          }
-          if (evaluated.length > 0) {
-            addRealPersona("유저 페르소나 매크로", evaluated.join("\n"));
-          }
-        } catch (_) {}
-      }
-
-      // 경로 D: 루미버스 프론트엔드 설정 화면/프로필 DOM이나 페이지 데이터에 페르소나 정보가 있는 경우
-      if (personaSections.length === 0 && resolvedPersonaId) {
-        try {
-          for (const store of [localStorage, sessionStorage]) {
-            for (let i = 0; i < store.length; i++) {
-              const k = store.key(i);
-              if (!k || k.startsWith("spindle_ghost_") || /api|key|token/i.test(k)) continue;
-              const raw = store.getItem(k) || "";
-              if (raw.includes(resolvedPersonaId)) {
-                try {
-                  scanJsonForPersonas(JSON.parse(raw), 0);
-                } catch (_) {}
-              }
-            }
-          }
-          const refreshedCache = loadPersonaCache();
-          if (refreshedCache[resolvedPersonaId]) {
-            addRealPersona("유저 페르소나 원문", refreshedCache[resolvedPersonaId]);
           }
         } catch (_) {}
       }
@@ -789,7 +777,10 @@ export function setup(ctx) {
         saveRoomHistory(targetRoomKey, ghostHistory);
         appendGhostBubble("user", trimmedPrompt);
 
+        const loadingEl = appendGhostBubble("assistant", "연동 상태 확인 중...", true);
         const { characterPromptText, personaPromptText, debugNotes } = await fetchSpindleCharacterAndPersona(charName, targetRoomKey);
+        if (loadingEl) loadingEl.remove();
+
         const statusMsg = [
           `[Spindle API 연동 상태 — ${charName}]`,
           `- 캐릭터 프롬프트: ${characterPromptText ? `연동됨 (${characterPromptText.length}자)` : "미감지"}`,
@@ -850,7 +841,7 @@ export function setup(ctx) {
     const systemInstruction = promptSections.join("\n");
 
     try {
-      const res = await origFetch("https://openrouter.ai/api/v1/chat/completions", {
+      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1316,7 +1307,7 @@ export function setup(ctx) {
   window.__spindleGhostCleanup = () => {
     clearTimeout(timer);
     observer.disconnect();
-    window.fetch = origFetch;
+    Response.prototype.json = origResponseJson;
     interceptEvents.forEach((evtType) => {
       document.removeEventListener(evtType, onCaptureTouchOrClick, true);
     });
