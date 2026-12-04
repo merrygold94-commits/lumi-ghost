@@ -169,54 +169,26 @@ export function setup(ctx) {
     lines.push(`URL: ${window.location.pathname}${window.location.search}${window.location.hash}`);
 
     try {
+      if (typeof ctx?.state?.get === "function") {
+        const pId = await ctx.state.get("persona.activeId");
+        const cAct = await ctx.state.get("chat.active");
+        lines.push(`\n1) persona.activeId: ${JSON.stringify(pId)}`);
+        lines.push(`2) chat.active: ${JSON.stringify(cAct)}`);
+      }
+    } catch (e) {
+      lines.push(`\n1) state.get 오류: ${e?.message}`);
+    }
+
+    try {
       if (ctx && typeof ctx === "object") {
-        const ctxKeys = Object.keys(ctx);
-        lines.push(`\n1) ctx keys (${ctxKeys.length}): ${ctxKeys.join(", ") || "없음"}`);
-        for (const k of ctxKeys) {
-          const val = ctx[k];
-          if (val && typeof val === "object") {
-            lines.push(`  - ctx.${k}: ${Object.keys(val).slice(0, 15).join(", ")}`);
-          } else {
-            lines.push(`  - ctx.${k}: (${typeof val})`);
-          }
-        }
+        lines.push(`\n3) ctx keys: ${Object.keys(ctx).join(", ")}`);
       }
-    } catch (e) {
-      lines.push(`\n1) ctx 오류: ${e?.message}`);
-    }
-
-    try {
-      if (typeof ctx?.state?.list === "function") {
-        const stList = await ctx.state.list();
-        lines.push(`\n2) ctx.state.list() 상세 (${Array.isArray(stList) ? stList.length : 0}개):`);
-        if (Array.isArray(stList)) {
-          stList.forEach((item, idx) => {
-            if (item && typeof item === "object") {
-              const nameTag = item.key || item.name || item.id || item.scope || `item_${idx}`;
-              lines.push(`  - [${nameTag}] keys=[${Object.keys(item).join(",")}]`);
-            } else {
-              lines.push(`  - ${String(item)}`);
-            }
-          });
-        }
-      }
-    } catch (e) {
-      lines.push(`\n2) ctx.state.list 오류: ${e?.message}`);
-    }
-
-    try {
-      if (typeof ctx?.getActiveChat === "function") {
-        const chat = await ctx.getActiveChat();
-        lines.push(`\n3) activeChat: ${JSON.stringify(chat)}`);
-      }
-    } catch (e) {
-      lines.push(`\n3) activeChat 오류: ${e?.message}`);
-    }
+    } catch (_) {}
 
     return lines.join("\n");
   }
 
-  // 루미버스(Spindle) 공식 API + ctx.state 30개 상태 객체 전수 탐색으로 캐릭터 프롬프트 & 유저 페르소나 추출
+  // 루미버스(Spindle) 공식 API에서 캐릭터 프롬프트 & 실제 유저 페르소나 원문 추출
   async function fetchSpindleCharacterAndPersona(charNameHint, roomKey) {
     const charSections = [];
     const personaSections = [];
@@ -227,7 +199,7 @@ export function setup(ctx) {
       charSections.push(`[사용자 추가 메모]\n${manualNote}`);
     }
 
-    const formatObjectText = (obj, excludeRegex = /^(id|uuid|avatar|image|thumbnail|icon|createdAt|updatedAt|created_at|updated_at|chatCount|messageCount|tags|summary|summaries|messages)$/i) => {
+    const formatObjectText = (obj, excludeRegex = /^(id|uuid|avatar|image|thumbnail|icon|createdAt|updatedAt|created_at|updated_at|chatCount|messageCount|tags|summary|summaries|messages|key|scope|type|schema|readonly|writable)$/i) => {
       if (!obj || typeof obj !== "object") return "";
       const out = [];
       for (const [k, v] of Object.entries(obj)) {
@@ -245,28 +217,8 @@ export function setup(ctx) {
       return out.join("\n");
     };
 
-    const seenPersona = new Set();
-    const addPersonaBlock = (label, rawVal) => {
-      if (!rawVal) return;
-      let text = "";
-      if (typeof rawVal === "string" && rawVal.trim().length > 1) {
-        text = rawVal.trim();
-      } else if (Array.isArray(rawVal) && rawVal.length > 0) {
-        const picked =
-          rawVal.find((x) => x && (x.isActive || x.active || x.selected || x.isDefault)) ||
-          rawVal[0];
-        text = formatObjectText(picked);
-      } else if (typeof rawVal === "object") {
-        text = formatObjectText(rawVal);
-      }
-      if (text && !seenPersona.has(text)) {
-        seenPersona.add(text);
-        personaSections.push(label ? `[${label}]\n${text}` : text);
-      }
-    };
-
     try {
-      // 1. 현재 활성 채팅방 메타데이터 조회 ({ chatId, characterId })
+      // 1. 현재 활성 채팅방 메타데이터 조회
       let activeChat = null;
       if (typeof ctx?.getActiveChat === "function") {
         try {
@@ -295,65 +247,110 @@ export function setup(ctx) {
         }
       }
 
-      // 3. ctx.state.list()가 반환하는 30개 상태 객체 배열 전수 탐색
-      const stateItemLabels = [];
+      // 3. persona.activeId 및 chat.active를 통해 실제 페르소나 데이터 탐색
       let activePersonaId = null;
+      let chatActiveState = null;
 
-      if (typeof ctx?.state?.list === "function") {
+      if (typeof ctx?.state?.get === "function") {
+        try {
+          activePersonaId = await ctx.state.get("persona.activeId");
+        } catch (_) {}
+        try {
+          chatActiveState = await ctx.state.get("chat.active");
+        } catch (_) {}
+      }
+
+      const resolvedPersonaId =
+        (typeof activePersonaId === "string" ? activePersonaId : activePersonaId?.id || activePersonaId?.value) ||
+        chatActiveState?.personaId ||
+        chatActiveState?.persona_id ||
+        null;
+
+      if (resolvedPersonaId) {
+        debugNotes.push(`activePersonaId=${resolvedPersonaId}`);
+      }
+      if (chatActiveState && typeof chatActiveState === "object") {
+        debugNotes.push(`chatActiveKeys=[${Object.keys(chatActiveState).join(",")}]`);
+      }
+
+      const seenPersona = new Set();
+      const addRealPersona = (label, candidate) => {
+        if (!candidate) return;
+        // state 메타데이터 객체({ key: "persona.activeId", ... })는 제외하고 실제 페르소나 본문만 채택
+        if (typeof candidate === "object" && !Array.isArray(candidate) && ("key" in candidate) && ("scope" in candidate || "writable" in candidate)) {
+          return;
+        }
+        let text = "";
+        if (typeof candidate === "string" && candidate.trim().length > 1 && candidate.trim() !== resolvedPersonaId) {
+          text = candidate.trim();
+        } else if (Array.isArray(candidate) && candidate.length > 0) {
+          const picked =
+            candidate.find((x) => x && (x.id === resolvedPersonaId || x.isActive || x.active || x.selected || x.isDefault)) ||
+            candidate[0];
+          text = formatObjectText(picked);
+        } else if (typeof candidate === "object") {
+          text = formatObjectText(candidate);
+        }
+        if (text && !seenPersona.has(text)) {
+          seenPersona.add(text);
+          personaSections.push(label ? `[${label}]\n${text}` : text);
+        }
+      };
+
+      // chat.active 안에 직접 페르소나 객체가 들어있는 경우
+      if (chatActiveState && typeof chatActiveState === "object") {
+        for (const [k, v] of Object.entries(chatActiveState)) {
+          if (/persona|user|player|profile/i.test(k) && !/Id$|_id$/i.test(k)) {
+            addRealPersona(`현재 방 페르소나(${k})`, v);
+          }
+        }
+      }
+
+      // ctx.state.list()의 모든 키 값을 실제로 get()하여 페르소나 본문 탐색
+      if (typeof ctx?.state?.list === "function" && typeof ctx?.state?.get === "function") {
         try {
           const stateList = await ctx.state.list();
           if (Array.isArray(stateList)) {
             for (const item of stateList) {
-              if (typeof item === "string") {
-                stateItemLabels.push(item);
-                if (/persona|profile|user/i.test(item) && typeof ctx?.state?.get === "function") {
-                  const sv = await ctx.state.get(item);
-                  addPersonaBlock(`상태(${item})`, sv);
-                }
-              } else if (item && typeof item === "object") {
-                const label = String(item.key || item.name || item.id || item.namespace || "");
-                if (label) stateItemLabels.push(label);
+              const sKey = typeof item === "string" ? item : item?.key || item?.name || item?.id || "";
+              if (!sKey || /setting:|ui\.|connections\.|worldInfo\.|loom\./i.test(sKey)) continue;
+              const val = await ctx.state.get(sKey);
+              if (!val) continue;
 
-                const itemJson = JSON.stringify(item);
-                if (/persona|profile|user/i.test(itemJson) && !/api|token|secret|password/i.test(label)) {
-                  const inner = item.value !== undefined ? item.value : item.state !== undefined ? item.state : item.data !== undefined ? item.data : item;
-                  if (typeof inner === "string" && /active|default|selected/i.test(label)) {
-                    activePersonaId = inner.trim();
-                  } else if (Array.isArray(inner) && activePersonaId) {
-                    const matched = inner.find((x) => x && x.id === activePersonaId);
-                    addPersonaBlock(`활성 페르소나(${label || "persona"})`, matched || inner);
-                  } else {
-                    addPersonaBlock(`유저 페르소나(${label || "persona"})`, inner);
-                  }
-                }
-
-                // 키 이름만 객체에 있고 값은 ctx.state.get(...)으로 꺼내야 하는 경우
-                if (label && /persona|profile|user/i.test(label) && !/api|token|secret/i.test(label) && typeof ctx?.state?.get === "function") {
-                  try {
-                    const fetched = await ctx.state.get(label);
-                    if (fetched !== undefined && fetched !== null) {
-                      addPersonaBlock(`유저 페르소나(${label})`, fetched);
-                    }
-                  } catch (_) {}
-                }
+              if (/persona|profile|user/i.test(sKey)) {
+                addRealPersona(`유저 페르소나(${sKey})`, val);
+              } else if (resolvedPersonaId && JSON.stringify(val).includes(resolvedPersonaId)) {
+                addRealPersona(`유저 페르소나(${sKey})`, val);
               }
             }
           }
-        } catch (e) {
-          debugNotes.push(`state.list: ${e?.message}`);
+        } catch (_) {}
+      }
+
+      // resolvedPersonaId를 직접 키로 조회 (예: persona:<id>, personas:<id>)
+      if (resolvedPersonaId && typeof ctx?.state?.get === "function") {
+        for (const pKey of [
+          `persona.${resolvedPersonaId}`,
+          `persona:${resolvedPersonaId}`,
+          `personas.${resolvedPersonaId}`,
+          "personas",
+          "persona.list",
+          "persona.items",
+          "persona.active"
+        ]) {
+          try {
+            const pVal = await ctx.state.get(pKey);
+            if (pVal) addRealPersona(`유저 페르소나(${pKey})`, pVal);
+          } catch (_) {}
         }
       }
 
-      if (stateItemLabels.length > 0) {
-        debugNotes.push(`stateLabels=[${stateItemLabels.join(",")}]`);
-      }
-
-      // 4. ctx.settings.get() 일반 네임스페이스 조회
+      // ctx.settings.get()에서도 동일하게 조회
       if (typeof ctx?.settings?.get === "function") {
-        for (const sKey of ["persona", "personas", "activePersona", "userPersona", "userProfile", "profile"]) {
+        for (const sKey of ["personas", "persona", "activePersona", "userPersona", "userProfile", "profile"]) {
           try {
-            const v = await ctx.settings.get(sKey);
-            if (v) addPersonaBlock(`설정(${sKey})`, v);
+            const sVal = await ctx.settings.get(sKey);
+            if (sVal) addRealPersona(`설정 페르소나(${sKey})`, sVal);
           } catch (_) {}
         }
       }
@@ -369,9 +366,9 @@ export function setup(ctx) {
   }
 
   function getPanelBottomPx() {
-    const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    const layoutH = window.innerHeight;
     const textarea = getBottomTextarea();
-    if (!textarea) return 115;
+    if (!textarea) return 110;
 
     const tRect = textarea.getBoundingClientRect();
     let dockTop = tRect.top;
@@ -379,14 +376,15 @@ export function setup(ctx) {
 
     for (let i = 0; i < 4 && parent; i++) {
       const pr = parent.getBoundingClientRect();
-      if (pr.height >= 60 && pr.height <= 230 && pr.top <= dockTop) {
+      if (pr.height >= 52 && pr.height <= 220 && pr.top <= dockTop && pr.top > layoutH * 0.35) {
         dockTop = pr.top;
       }
       parent = parent.parentElement;
     }
 
-    const bottomFromViewport = Math.max(70, Math.round(viewH - dockTop + 8));
-    return Math.min(bottomFromViewport, Math.round(viewH * 0.55));
+    // 항상 레이아웃 뷰포트(window.innerHeight) 기준으로 하단 입력창 바로 위(8px 간격)에 밀착
+    const bottomFromLayout = Math.max(68, Math.round(layoutH - dockTop + 8));
+    return Math.min(bottomFromLayout, Math.round(layoutH * 0.55));
   }
 
   async function collectRecentChatContext(maxMessages = 14) {
@@ -640,7 +638,7 @@ export function setup(ctx) {
       renderAllGhostHistory();
     }
 
-    const viewH = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    const viewH = window.innerHeight;
     const bottomOffset = getPanelBottomPx();
     const maxH = Math.max(120, Math.min(Math.round(viewH * 0.46), viewH - bottomOffset - 68));
 
@@ -726,7 +724,7 @@ export function setup(ctx) {
           `[Spindle API 연동 상태 — ${charName}]`,
           `- 캐릭터 프롬프트: ${characterPromptText ? `연동됨 (${characterPromptText.length}자)` : "미감지"}`,
           `- 유저 페르소나: ${personaPromptText ? `연동됨 (${personaPromptText.length}자)` : "미감지"}`,
-          debugNotes ? `- 구조 정보: ${debugNotes}` : ""
+          debugNotes ? `- 상세 정보: ${debugNotes}` : ""
         ].filter(Boolean).join("\n");
 
         ghostHistory.push({ role: "assistant", content: statusMsg });
@@ -950,6 +948,31 @@ export function setup(ctx) {
     });
   }
 
+  function applyTextareaGhostStyle(textarea) {
+    if (!textarea) return;
+    const wrapper = textarea.parentElement;
+    if (isGhostActive) {
+      if (textarea.placeholder !== "👻") {
+        if (!textarea.dataset.origPlaceholder) {
+          textarea.dataset.origPlaceholder = textarea.placeholder || "메시지 입력...";
+        }
+        textarea.placeholder = "👻";
+      }
+      if (wrapper) {
+        wrapper.style.outline = "1.5px dashed #a78bfa";
+        wrapper.style.backgroundColor = "rgba(139, 92, 246, 0.08)";
+      }
+    } else {
+      if (textarea.dataset.origPlaceholder && textarea.placeholder === "👻") {
+        textarea.placeholder = textarea.dataset.origPlaceholder;
+      }
+      if (wrapper) {
+        wrapper.style.outline = "";
+        wrapper.style.backgroundColor = "";
+      }
+    }
+  }
+
   function syncGhostUI() {
     syncRoomHistoryIfChanged();
 
@@ -966,30 +989,7 @@ export function setup(ctx) {
       cfgBtn.style.display = isGhostActive ? "inline-flex" : "none";
     }
 
-    if (textarea) {
-      const wrapper = textarea.parentElement;
-      if (isGhostActive) {
-        if (!textarea.dataset.origPlaceholder) {
-          textarea.dataset.origPlaceholder = textarea.placeholder || "메시지 입력...";
-        }
-        if (textarea.placeholder !== "👻") {
-          textarea.placeholder = "👻";
-        }
-        if (wrapper) {
-          wrapper.style.outline = "1.5px dashed #a78bfa";
-          wrapper.style.backgroundColor = "rgba(139, 92, 246, 0.08)";
-        }
-      } else {
-        if (textarea.dataset.origPlaceholder && textarea.placeholder === "👻") {
-          textarea.placeholder = textarea.dataset.origPlaceholder;
-        }
-        if (wrapper) {
-          wrapper.style.outline = "";
-          wrapper.style.backgroundColor = "";
-        }
-      }
-    }
-
+    applyTextareaGhostStyle(textarea);
     updateGhostPanelLayout();
   }
 
@@ -1072,6 +1072,9 @@ export function setup(ctx) {
   document.addEventListener("submit", onCaptureSubmit, true);
 
   function injectIntoTopHeader() {
+    // 방 전환/재렌더링 시에도 매번 입력창 점선 스타일 및 패널 위치를 최신 DOM 기준으로 동기화
+    syncGhostUI();
+
     const existingBtn = document.getElementById("spindle-ghost-toggle-btn");
     if (existingBtn) {
       const er = existingBtn.getBoundingClientRect();
@@ -1079,7 +1082,6 @@ export function setup(ctx) {
       const isInsideDrawerTabs = /배경화면|정규식|테마|확장/.test(parentTxt);
       const isInsideMessage = Boolean(existingBtn.closest("article, [data-message-id], [class*='message' i]"));
       if (!isInsideDrawerTabs && !isInsideMessage && er.top >= 0 && er.top <= 58) {
-        syncGhostUI();
         return;
       }
       existingBtn.remove();
@@ -1198,7 +1200,7 @@ export function setup(ctx) {
       <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
            fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="12" r="3"/>
-        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
       </svg>
     `;
 
@@ -1230,7 +1232,7 @@ export function setup(ctx) {
   let timer = null;
   const observer = new MutationObserver(() => {
     clearTimeout(timer);
-    timer = setTimeout(injectIntoTopHeader, 200);
+    timer = setTimeout(injectIntoTopHeader, 160);
   });
 
   injectIntoTopHeader();
