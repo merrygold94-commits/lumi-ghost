@@ -186,40 +186,33 @@ export function setup(ctx) {
     }
 
     try {
-      if (typeof ctx?.settings?.core?.list === "function") {
-        const coreList = await ctx.settings.core.list();
-        lines.push(`\n2) settings.core.list() 상세:`);
-        if (Array.isArray(coreList)) {
-          coreList.forEach((item, idx) => {
-            if (item && typeof item === "object") {
-              const nameTag = item.key || item.name || item.id || `item_${idx}`;
-              const keys = Object.keys(item).join(",");
-              lines.push(`  - [${nameTag}] keys=[${keys}]`);
-            } else {
-              lines.push(`  - ${String(item)}`);
-            }
-          });
-        } else {
-          lines.push(`  ${JSON.stringify(coreList).slice(0, 600)}`);
-        }
+      if (typeof ctx?.state?.list === "function") {
+        const stList = await ctx.state.list();
+        lines.push(`\n2) ctx.state.list(): ${JSON.stringify(stList)}`);
       }
     } catch (e) {
-      lines.push(`\n2) settings.core.list 오류: ${e?.message}`);
+      lines.push(`\n2) ctx.state.list 오류: ${e?.message}`);
     }
+
+    try {
+      if (window.nanostoresGlobal) {
+        lines.push(`\n3) nanostoresGlobal keys: ${Object.keys(window.nanostoresGlobal).join(", ")}`);
+      }
+    } catch (_) {}
 
     try {
       if (typeof ctx?.getActiveChat === "function") {
         const chat = await ctx.getActiveChat();
-        lines.push(`\n3) activeChat: ${JSON.stringify(chat)}`);
+        lines.push(`\n4) activeChat: ${JSON.stringify(chat)}`);
       }
     } catch (e) {
-      lines.push(`\n3) activeChat 오류: ${e?.message}`);
+      lines.push(`\n4) activeChat 오류: ${e?.message}`);
     }
 
     return lines.join("\n");
   }
 
-  // 루미버스(Spindle) 공식 ctx API에서 캐릭터 프롬프트 & 페르소나 원문 전수 추출
+  // 루미버스(Spindle) 공식 API + 전역 스토어에서 캐릭터 프롬프트 & 유저 페르소나 추출
   async function fetchSpindleCharacterAndPersona(charNameHint, roomKey) {
     const charSections = [];
     const personaSections = [];
@@ -246,6 +239,26 @@ export function setup(ctx) {
         }
       }
       return out.join("\n");
+    };
+
+    const seenPersona = new Set();
+    const addPersonaBlock = (label, rawVal) => {
+      if (!rawVal) return;
+      let text = "";
+      if (typeof rawVal === "string" && rawVal.trim().length > 1) {
+        text = rawVal.trim();
+      } else if (Array.isArray(rawVal) && rawVal.length > 0) {
+        const picked =
+          rawVal.find((x) => x && (x.isActive || x.active || x.selected || x.isDefault)) ||
+          rawVal[0];
+        text = formatObjectText(picked);
+      } else if (typeof rawVal === "object") {
+        text = formatObjectText(rawVal);
+      }
+      if (text && !seenPersona.has(text)) {
+        seenPersona.add(text);
+        personaSections.push(label ? `[${label}]\n${text}` : text);
+      }
     };
 
     try {
@@ -279,148 +292,39 @@ export function setup(ctx) {
         }
       }
 
-      // 3. 현재 방(chatId) 상세 정보에서 방 전용 페르소나 ID/설정 조회
-      let chatMeta = null;
-      if (charId && typeof ctx?.chats?.listForCharacter === "function") {
+      // 3. ctx.chats.getMessages(chatId)의 반환값 구조 확인 (메시지 메타/페르소나 포함 여부)
+      if (chatId && typeof ctx?.chats?.getMessages === "function") {
         try {
-          const chatList = await ctx.chats.listForCharacter(charId);
-          if (Array.isArray(chatList)) {
-            chatMeta = chatList.find((c) => c && (c.id === chatId || c.chatId === chatId)) || chatList[0] || null;
-          }
-        } catch (_) {}
-      }
-      if (!chatMeta && typeof ctx?.chats?.listRecent === "function") {
-        try {
-          const recentChats = await ctx.chats.listRecent(20);
-          if (Array.isArray(recentChats)) {
-            chatMeta = recentChats.find((c) => c && (c.id === chatId || c.chatId === chatId)) || null;
-          }
-        } catch (_) {}
-      }
-
-      const roomPersonaId =
-        chatMeta?.personaId ||
-        chatMeta?.persona_id ||
-        chatMeta?.userPersonaId ||
-        activeChat?.personaId ||
-        null;
-
-      const seenPersona = new Set();
-      const addPersonaBlock = (label, rawVal) => {
-        if (!rawVal) return;
-        let text = "";
-        if (typeof rawVal === "string" && rawVal.trim().length > 1) {
-          text = rawVal.trim();
-        } else if (Array.isArray(rawVal) && rawVal.length > 0) {
-          const picked =
-            rawVal.find((x) => x && (x.id === roomPersonaId || x.isActive || x.active || x.selected || x.isDefault)) ||
-            rawVal[0];
-          text = formatObjectText(picked);
-        } else if (typeof rawVal === "object") {
-          text = formatObjectText(rawVal);
-        }
-        if (text && !seenPersona.has(text)) {
-          seenPersona.add(text);
-          personaSections.push(label ? `[${label}]\n${text}` : text);
-        }
-      };
-
-      if (chatMeta && typeof chatMeta === "object") {
-        debugNotes.push(`chatMetaKeys=[${Object.keys(chatMeta).join(",")}]`);
-        for (const [k, v] of Object.entries(chatMeta)) {
-          if (/persona|user|player|profile|protagonist/i.test(k) && !/userId|user_id|personaId|persona_id/i.test(k)) {
-            addPersonaBlock(`채팅방 페르소나(${k})`, v);
-          }
-        }
-      }
-
-      const readSetting = async (key) => {
-        if (!key || typeof key !== "string") return null;
-        if (typeof ctx?.settings?.core?.get === "function") {
-          try {
-            const v = await ctx.settings.core.get(key);
-            if (v !== undefined && v !== null) return v;
-          } catch (_) {}
-        }
-        if (typeof ctx?.settings?.get === "function") {
-          try {
-            const v = await ctx.settings.get(key);
-            if (v !== undefined && v !== null) return v;
-          } catch (_) {}
-        }
-        return null;
-      };
-
-      // 4. ctx.settings.core.list()가 반환하는 객체 배열/키 목록에서 페르소나 데이터 추출
-      const extractedCoreNames = [];
-      let activePersonaIdFromCore = roomPersonaId;
-
-      if (typeof ctx?.settings?.core?.list === "function") {
-        try {
-          const listed = await ctx.settings.core.list();
-          if (Array.isArray(listed)) {
-            for (const item of listed) {
-              if (typeof item === "string") {
-                extractedCoreNames.push(item);
-                if (/persona|profile|user/i.test(item)) {
-                  const val = await readSetting(item);
-                  addPersonaBlock(`코어 설정(${item})`, val);
-                }
-              } else if (item && typeof item === "object") {
-                const keyName = String(item.key || item.name || item.id || item.settingKey || "");
-                if (keyName) extractedCoreNames.push(keyName);
-
-                const itemStr = JSON.stringify(item);
-                if (/persona|profile|user/i.test(itemStr) && !/api|token|secret|password/i.test(keyName)) {
-                  const innerVal = item.value !== undefined ? item.value : item.data !== undefined ? item.data : item;
-                  if (typeof innerVal === "string" && /active|default|selected/i.test(keyName)) {
-                    activePersonaIdFromCore = innerVal.trim();
-                  } else if (Array.isArray(innerVal) && activePersonaIdFromCore) {
-                    const matched = innerVal.find((x) => x && x.id === activePersonaIdFromCore);
-                    addPersonaBlock(`활성 유저 페르소나(${keyName || "persona"})`, matched || innerVal);
-                  } else {
-                    addPersonaBlock(`유저 페르소나(${keyName || "persona"})`, innerVal);
-                  }
-                }
-
-                // 키 이름만 객체에 들어 있고 실제 값은 get(keyName)으로 가져와야 하는 경우
-                if (keyName && /persona|profile|user/i.test(keyName) && !/api|token|secret/i.test(keyName)) {
-                  const fetchedVal = await readSetting(keyName);
-                  if (fetchedVal !== null) {
-                    if (Array.isArray(fetchedVal) && activePersonaIdFromCore) {
-                      const matched = fetchedVal.find((x) => x && x.id === activePersonaIdFromCore);
-                      addPersonaBlock(`활성 유저 페르소나(${keyName})`, matched || fetchedVal);
-                    } else {
-                      addPersonaBlock(`유저 페르소나(${keyName})`, fetchedVal);
-                    }
-                  }
-                }
+          const msgRes = await ctx.chats.getMessages(chatId);
+          if (msgRes && typeof msgRes === "object" && !Array.isArray(msgRes)) {
+            debugNotes.push(`getMessagesKeys=[${Object.keys(msgRes).join(",")}]`);
+            for (const [k, v] of Object.entries(msgRes)) {
+              if (/persona|user|player|profile/i.test(k)) {
+                addPersonaBlock(`채팅 메시지 메타(${k})`, v);
               }
             }
-          } else if (listed && typeof listed === "object") {
-            for (const [k, v] of Object.entries(listed)) {
-              extractedCoreNames.push(k);
-              if (/persona|profile|user/i.test(k)) {
-                addPersonaBlock(`코어 설정(${k})`, v);
+          } else if (Array.isArray(msgRes) && msgRes.length > 0 && typeof msgRes[0] === "object") {
+            const firstMsgKeys = Object.keys(msgRes[0]).filter((k) => !/content|text|id|created|updated|role/i.test(k));
+            if (firstMsgKeys.length > 0) {
+              debugNotes.push(`msgExtraKeys=[${firstMsgKeys.join(",")}]`);
+            }
+            for (const [k, v] of Object.entries(msgRes[0])) {
+              if (/persona|user|player|profile/i.test(k) && !/userId|user_id/i.test(k)) {
+                addPersonaBlock(`메시지 화자 정보(${k})`, v);
               }
             }
           }
-        } catch (e) {
-          debugNotes.push(`core.list: ${e?.message}`);
-        }
+        } catch (_) {}
       }
 
-      if (extractedCoreNames.length > 0) {
-        debugNotes.push(`coreSettingNames=[${extractedCoreNames.join(",")}]`);
-      }
-
-      // 5. ctx.state 스토어에서 페르소나 관련 상태 조회
+      // 4. ctx.state.list() 및 ctx.state.get() 전수 탐색
       try {
         if (typeof ctx?.state?.list === "function" && typeof ctx?.state?.get === "function") {
           const stateKeys = await ctx.state.list();
-          if (Array.isArray(stateKeys)) {
+          if (Array.isArray(stateKeys) && stateKeys.length > 0) {
+            debugNotes.push(`stateKeys=[${stateKeys.join(",")}]`);
             for (const sk of stateKeys) {
-              if (/persona|profile|user/i.test(String(sk))) {
+              if (/persona|profile|user|player/i.test(String(sk))) {
                 const sv = await ctx.state.get(sk);
                 addPersonaBlock(`상태(${sk})`, sv);
               }
@@ -428,6 +332,38 @@ export function setup(ctx) {
           }
         }
       } catch (_) {}
+
+      // 5. window.nanostoresGlobal 전역 스토어에서 페르소나 아톰 탐색
+      try {
+        if (window.nanostoresGlobal && typeof window.nanostoresGlobal === "object") {
+          const nsKeys = Object.keys(window.nanostoresGlobal);
+          debugNotes.push(`nanoKeys=[${nsKeys.slice(0, 15).join(",")}]`);
+          for (const nk of nsKeys) {
+            const store = window.nanostoresGlobal[nk];
+            const val = typeof store?.get === "function" ? store.get() : store;
+            if (!val) continue;
+            if (/persona|profile|user/i.test(nk)) {
+              addPersonaBlock(`스토어(${nk})`, val);
+            } else if (typeof val === "object" && !Array.isArray(val)) {
+              for (const [subK, subV] of Object.entries(val)) {
+                if (/persona|profile|user/i.test(subK) && !/userId|user_id/i.test(subK)) {
+                  addPersonaBlock(`스토어(${nk}.${subK})`, subV);
+                }
+              }
+            }
+          }
+        }
+      } catch (_) {}
+
+      // 6. ctx.settings.get() 일반 네임스페이스 조회
+      if (typeof ctx?.settings?.get === "function") {
+        for (const sKey of ["persona", "personas", "activePersona", "userPersona", "userProfile", "profile"]) {
+          try {
+            const v = await ctx.settings.get(sKey);
+            if (v) addPersonaBlock(`설정(${sKey})`, v);
+          } catch (_) {}
+        }
+      }
     } catch (err) {
       debugNotes.push(`Spindle API: ${err?.message}`);
     }
